@@ -541,6 +541,17 @@ module.exports = {
 
   submitVerification: async (req, res) => {
     try {
+      const typeAliases = {
+        Emirates_ID: 'Emirates ID',
+        emirates_id: 'Emirates ID',
+        UAE_Pass: 'UAE Pass',
+        uae_pass: 'UAE Pass',
+        passport: 'Passport',
+      };
+      const rawType = req.body.idDocumentType || req.body.idType;
+      const normalizedType = typeAliases[rawType] || rawType;
+      req.body.idDocumentType = normalizedType;
+
       const v = new Validator(req.body, {
         idDocumentType: 'required|in:Emirates ID,Passport,UAE Pass',
       });
@@ -548,25 +559,53 @@ module.exports = {
       if (errors) return helper.failed(res, errors);
 
       const userId = req.auth.id;
-      const { idDocumentType, idDocumentNumber } = req.body;
+      const idDocumentType = normalizedType;
+      const idDocumentNumber = req.body.idDocumentNumber || req.body.idNumber || null;
 
-      let idDocumentFront = req.body.idDocumentFront || null;
-      let idDocumentBack = req.body.idDocumentBack || null;
+      let idDocumentFront = null;
+      let idDocumentBack = null;
+      let selfieImage = null;
 
-      if (req.files && req.files.idDocumentFront) {
-        idDocumentFront = await helper.fileUpload(req.files.idDocumentFront, 'verification');
-      }
-      if (req.files && req.files.idDocumentBack) {
-        idDocumentBack = await helper.fileUpload(req.files.idDocumentBack, 'verification');
+      if (idDocumentType !== 'UAE Pass') {
+        idDocumentFront = req.body.idDocumentFront || null;
+        idDocumentBack = req.body.idDocumentBack || null;
+        selfieImage =
+          req.body.selfieImage ||
+          req.body.selfie ||
+          req.body.idDocumentSelfie ||
+          null;
+
+        if (req.files && req.files.idDocumentFront) {
+          idDocumentFront = await helper.fileUpload(req.files.idDocumentFront, 'verification');
+        }
+        if (req.files && req.files.idDocumentBack) {
+          idDocumentBack = await helper.fileUpload(req.files.idDocumentBack, 'verification');
+        }
+
+        const selfieFile =
+          req.files &&
+          (req.files.selfieImage || req.files.selfie || req.files.idDocumentSelfie);
+        if (selfieFile) {
+          selfieImage = await helper.fileUpload(selfieFile, 'verification');
+        }
+
+        if (!selfieImage) {
+          return helper.failed(
+            res,
+            'Selfie image is required for Emirates ID and Passport verification'
+          );
+        }
       }
 
       let updateData = {
         idDocumentType,
-        idDocumentNumber: idDocumentNumber || null,
+        idDocumentNumber,
         idDocumentFront,
         idDocumentBack,
+        selfieImage,
         verificationStatus: idDocumentType === 'UAE Pass' ? 'Verified' : 'Pending',
         verificationNotes: null,
+        verifiedAt: null,
       };
 
       if (idDocumentType === 'UAE Pass') {
@@ -584,6 +623,7 @@ module.exports = {
           'idDocumentNumber',
           'idDocumentFront',
           'idDocumentBack',
+          'selfieImage',
           'verificationStatus',
           'verifiedAt'
         ]

@@ -1390,18 +1390,13 @@
               "mode": "formdata",
               "formdata": [
                 {
-                  "key": "idType",
-                  "value": "Emirates_ID",
+                  "key": "idDocumentType",
+                  "value": "Emirates ID",
                   "type": "text"
                 },
                 {
-                  "key": "idNumber",
+                  "key": "idDocumentNumber",
                   "value": "784-1995-1234567-1",
-                  "type": "text"
-                },
-                {
-                  "key": "idExpiryDate",
-                  "value": "2028-12-31",
                   "type": "text"
                 },
                 {
@@ -1413,8 +1408,122 @@
                   "key": "idDocumentBack",
                   "value": "",
                   "type": "file"
+                },
+                {
+                  "key": "selfieImage",
+                  "value": "",
+                  "type": "file",
+                  "description": "Required selfie image for Emirates ID verification"
                 }
               ]
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/host/submitVerification",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "host",
+                "submitVerification"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Submit Identity Verification (Passport)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "idDocumentType",
+                  "value": "Passport",
+                  "type": "text"
+                },
+                {
+                  "key": "idDocumentNumber",
+                  "value": "A12345678",
+                  "type": "text"
+                },
+                {
+                  "key": "idDocumentFront",
+                  "value": "",
+                  "type": "file"
+                },
+                {
+                  "key": "selfieImage",
+                  "value": "",
+                  "type": "file",
+                  "description": "Required selfie image for Passport verification"
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/host/submitVerification",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "host",
+                "submitVerification"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Submit Identity Verification (UAE Pass)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "idDocumentType",
+                  "value": "UAE Pass",
+                  "type": "text"
+                },
+                {
+                  "key": "idDocumentNumber",
+                  "value": "UAE-PASS-USER-ID",
+                  "type": "text"
+                }
+              ],
+              "description": "No photos or selfie image needed for UAE Pass verification."
             },
             "url": {
               "raw": "{{BaseUrl}}/host/submitVerification",

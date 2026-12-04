@@ -100,7 +100,11 @@ module.exports = {
       
       const extension = path.extname(file.name);
       const filename = uuid() + extension;
-      const destPath = path.join(__dirname, `../public/images/${folder}`, filename);
+      const destDir = path.join(__dirname, `../public/images/${folder}`);
+      if (!fs.existsSync(destDir)) {
+        fs.mkdirSync(destDir, { recursive: true });
+      }
+      const destPath = path.join(destDir, filename);
       
       file.mv(destPath, (err) => {
         if (err) return reject(err);

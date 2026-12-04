@@ -300,32 +300,47 @@ export function GuestDetailPage() {
                 </div>
               )}
 
-              {/* Document Images Preview (Front & Back) */}
-              <div className="space-y-2 pt-1">
-                <span className="text-xs font-semibold text-ink-muted block">
-                  Uploaded Document Photos
-                </span>
-                <div className="grid grid-cols-2 gap-2">
-                  <DocumentThumbnail
-                    title={g.idDocumentType || "Identity Document"}
-                    side="Front side"
-                    imageUrl={g.idDocumentFront}
-                    onPreview={(url, title) => {
-                      setPreviewDocUrl(url);
-                      setPreviewDocTitle(title);
-                    }}
-                  />
-                  <DocumentThumbnail
-                    title={g.idDocumentType || "Identity Document"}
-                    side={g.idDocumentType === "Passport" ? "Passport Page" : "Back side"}
-                    imageUrl={g.idDocumentBack}
-                    onPreview={(url, title) => {
-                      setPreviewDocUrl(url);
-                      setPreviewDocTitle(title);
-                    }}
-                  />
+              {/* Document Images Preview (Front, Back & Selfie — not needed for UAE Pass) */}
+              {g.idDocumentType === "UAE Pass" ? (
+                <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3 text-xs text-emerald-700">
+                  Verified with UAE Pass — no document photos or selfie required.
                 </div>
-              </div>
+              ) : (
+                <div className="space-y-2 pt-1">
+                  <span className="text-xs font-semibold text-ink-muted block">
+                    Uploaded Document Photos
+                  </span>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    <DocumentThumbnail
+                      title={g.idDocumentType || "Identity Document"}
+                      side="Front side"
+                      imageUrl={g.idDocumentFront}
+                      onPreview={(url, title) => {
+                        setPreviewDocUrl(url);
+                        setPreviewDocTitle(title);
+                      }}
+                    />
+                    <DocumentThumbnail
+                      title={g.idDocumentType || "Identity Document"}
+                      side={g.idDocumentType === "Passport" ? "Passport Page" : "Back side"}
+                      imageUrl={g.idDocumentBack}
+                      onPreview={(url, title) => {
+                        setPreviewDocUrl(url);
+                        setPreviewDocTitle(title);
+                      }}
+                    />
+                    <DocumentThumbnail
+                      title={g.idDocumentType || "Identity Document"}
+                      side="Selfie"
+                      imageUrl={g.selfieImage}
+                      onPreview={(url, title) => {
+                        setPreviewDocUrl(url);
+                        setPreviewDocTitle(title);
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
 
               {/* Admin Verification Action Buttons */}
               <div className="border-t border-line/70 pt-3 flex flex-wrap items-center gap-2">

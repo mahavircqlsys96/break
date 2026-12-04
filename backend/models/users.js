@@ -128,6 +128,10 @@ module.exports = function (sequelize, DataTypes) {
       type: DataTypes.STRING(500),
       allowNull: true
     },
+    selfieImage: {
+      type: DataTypes.STRING(500),
+      allowNull: true
+    },
     verificationStatus: {
       type: DataTypes.ENUM('Unverified', 'Pending', 'Verified', 'Rejected'),
       allowNull: false,
