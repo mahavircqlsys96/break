@@ -40,6 +40,8 @@ DATABASE + MODELS
 =========================================
 */
 const db = require('./models');
+const ensureCatalogAssets = require('./scripts/ensure_catalog_assets');
+ensureCatalogAssets(db);
 // require('./models/associations')(db);
 
 /*
@@ -70,6 +72,10 @@ app.use(express.urlencoded({ extended: false }));
 app.use(cookieParser());
 
 app.use(express.static(path.join(__dirname, 'public')));
+app.use('/propertyTypes', express.static(path.join(__dirname, 'public/images/propertyTypes')));
+app.use('/amenities', express.static(path.join(__dirname, 'public/images/amenities')));
+app.use('/friendlyAnimals', express.static(path.join(__dirname, 'public/images/friendlyAnimals')));
+app.use('/animals', express.static(path.join(__dirname, 'public/images/friendlyAnimals')));
 app.use(express.static(buildPath));
 
 app.use(bodyParser.urlencoded({ extended: false }));
@@ -84,6 +90,15 @@ app.use('/admin', AdminRouter);
 app.use('/api/v1/', apisRouter(io));
 
 require('./socket/socket')(io);
+
+/*
+=========================================
+ASSET / API 404 GUARD (NEVER RETURN HTML FOR MISSING ASSETS)
+=========================================
+*/
+app.use(['/images', '/uploads', '/assets', '/propertyTypes', '/amenities', '/friendlyAnimals', '/animals', '/api', '/admin'], (req, res) => {
+  res.status(404).json({ success: false, code: 404, message: 'Resource not found' });
+});
 
 /*
 =========================================

@@ -23,6 +23,53 @@ const { users,
   propertiesAnimals } = db;
 const { v4: uuidv4 } = require('uuid');
 
+const formatPropertyAssetUrls = (req, item) => {
+  const prop = item && typeof item.toJSON === 'function' ? item.toJSON() : { ...item };
+  if (prop.propertyType && prop.propertyType.icon) {
+    prop.propertyType.icon = helper.toImageUrl(req, prop.propertyType.icon);
+  }
+  if (Array.isArray(prop.propertiesPhotos)) {
+    prop.propertiesPhotos = prop.propertiesPhotos.map((ph) => ({
+      ...ph,
+      image: helper.toImageUrl(req, ph.image),
+    }));
+  }
+  if (Array.isArray(prop.propertiesKeyAmenities)) {
+    prop.propertiesKeyAmenities = prop.propertiesKeyAmenities.map((k) => {
+      if (k.amenity && k.amenity.icon) {
+        return { ...k, amenity: { ...k.amenity, icon: helper.toImageUrl(req, k.amenity.icon) } };
+      }
+      return k;
+    });
+  }
+  if (Array.isArray(prop.propertiesAnimals)) {
+    prop.propertiesAnimals = prop.propertiesAnimals.map((a) => {
+      if (a.friendlyAnimals && a.friendlyAnimals.image) {
+        return {
+          ...a,
+          friendlyAnimals: {
+            ...a.friendlyAnimals,
+            image: helper.toImageUrl(req, a.friendlyAnimals.image),
+          },
+        };
+      }
+      return a;
+    });
+  }
+  return prop;
+};
+
+const filterValidIds = async (model, ids) => {
+  if (!Array.isArray(ids) || ids.length === 0) return [];
+  const rows = await model.findAll({
+    where: { id: ids },
+    attributes: ['id'],
+    raw: true,
+  });
+  const validSet = new Set(rows.map((r) => Number(r.id)));
+  return ids.filter((id) => validSet.has(Number(id)));
+};
+
 module.exports = {
 
   // addProperties: async (req, res) => {
@@ -265,7 +312,18 @@ module.exports = {
       req.body.longitude = req.body.longitude !== undefined && req.body.longitude !== "" ? Number(req.body.longitude) : 54.3773;
 
       // 4. Normalize Numbers
-      req.body.price = req.body.price !== undefined && req.body.price !== "" ? Number(req.body.price) : 0;
+      const rawPrice =
+        req.body.price !== undefined && req.body.price !== ""
+          ? req.body.price
+          : req.body.nightlyPrice !== undefined && req.body.nightlyPrice !== ""
+          ? req.body.nightlyPrice
+          : req.body.pricePerNight !== undefined && req.body.pricePerNight !== ""
+          ? req.body.pricePerNight
+          : req.body.basePrice;
+      const parsedPrice = rawPrice !== undefined && rawPrice !== ""
+        ? parseFloat(String(rawPrice).replace(/[^0-9.]/g, ""))
+        : 0;
+      req.body.price = Number.isFinite(parsedPrice) ? parsedPrice : 0;
       req.body.bedroom = req.body.bedroom !== undefined && req.body.bedroom !== "" ? Number(req.body.bedroom) : 1;
       req.body.bathroom = req.body.bathroom !== undefined && req.body.bathroom !== "" ? Number(req.body.bathroom) : 1;
       req.body.guest = req.body.guest !== undefined && req.body.guest !== "" ? Number(req.body.guest) : 2;
@@ -386,6 +444,10 @@ module.exports = {
         }
       }
 
+      // Filter to existing DB catalog IDs to avoid FK constraint failures
+      amenityIds = await filterValidIds(amenities, amenityIds);
+      animalIds = await filterValidIds(friendlyAnimals, animalIds);
+
       // --------------------------------------------------
       // Check Property Type
       // --------------------------------------------------
@@ -408,11 +470,19 @@ module.exports = {
       const t = await properties.sequelize.transaction();
 
       let property;
+      const resolvedHostId =
+        user && user.role !== "Admin"
+          ? user.id
+          : req.body.hostId
+          ? Number(req.body.hostId)
+          : user
+          ? user.id
+          : 1;
 
       try {
         property = await properties.create(
           {
-            hostId: req.body.hostId ? Number(req.body.hostId) : (user ? user.id : 1),
+            hostId: resolvedHostId,
             basicInfo: String(req.body.basicInfo).trim(),
             propertyTypeId: Number(req.body.propertyTypeId),
             description: String(req.body.description).trim(),
@@ -720,11 +790,13 @@ module.exports = {
       const totalRecords = count;
       const totalPages = Math.ceil(totalRecords / limit);
 
+      const formattedProperties = propertiesList.map((p) => formatPropertyAssetUrls(req, p));
+
       return helper.success(
         res,
         "Properties fetched successfully",
         {
-          properties: propertiesList,
+          properties: formattedProperties,
 
           pagination: {
             currentPage: page,
@@ -947,7 +1019,7 @@ module.exports = {
       return helper.success(
         res,
         "Property detail fetched successfully",
-        propertyDetail
+        formatPropertyAssetUrls(req, propertyDetail)
       );
 
     } catch (error) {
@@ -996,7 +1068,6 @@ module.exports = {
         await reviews.findAndCountAll({
           where: {
             propertyId: propertyId,
-            deletedAt: null,
           },
 
           attributes: [
@@ -1171,18 +1242,30 @@ module.exports = {
       };
 
       // Parse array fields
+      const rawAmenities =
+        req.body.keyAmenities !== undefined
+          ? req.body.keyAmenities
+          : req.body.amenityIds !== undefined
+          ? req.body.amenityIds
+          : req.body.amenities;
       const keyAmenities = parseArray(
-        req.body.keyAmenities,
+        rawAmenities,
         "keyAmenities"
       );
 
       const photos = parseArray(
-        req.body.photos,
+        req.body.photos !== undefined ? req.body.photos : req.body.images,
         "photos"
       );
 
+      const rawAnimals =
+        req.body.animalIds !== undefined
+          ? req.body.animalIds
+          : req.body.animals !== undefined
+          ? req.body.animals
+          : req.body.friendlyAnimals;
       const animalIds = parseArray(
-        req.body.animalIds,
+        rawAnimals,
         "animalIds"
       );
 
@@ -1204,13 +1287,18 @@ module.exports = {
       try {
         // Build update payload
         const updatePayload = {
-          basicInfo: req.body.basicInfo,
+          basicInfo: req.body.basicInfo || req.body.propertyName || req.body.name,
           propertyTypeId: req.body.propertyTypeId,
           description: req.body.description,
           location: req.body.location,
           latitude: req.body.latitude,
           longitude: req.body.longitude,
-          price: req.body.price,
+          price:
+            req.body.price !== undefined
+              ? req.body.price
+              : req.body.nightlyPrice !== undefined
+              ? req.body.nightlyPrice
+              : req.body.pricePerNight,
           bedroom: req.body.bedroom,
           bathroom: req.body.bathroom,
           guest: req.body.guest,
@@ -1245,9 +1333,17 @@ module.exports = {
             transaction: t,
           });
 
-          if (keyAmenities.length > 0) {
+          const validAmenityIds = await filterValidIds(
+            amenities,
+            keyAmenities
+              .map((item) => (typeof item === "object" && item !== null ? item.id : item))
+              .map((id) => Number(id))
+              .filter((id) => Number.isInteger(id) && id > 0)
+          );
+
+          if (validAmenityIds.length > 0) {
             await propertiesKeyAmenities.bulkCreate(
-              keyAmenities.map((amenitiesId) => ({
+              validAmenityIds.map((amenitiesId) => ({
                 propertyId: propertyId,
                 amenitiesId: Number(amenitiesId),
               })),
@@ -1295,13 +1391,17 @@ module.exports = {
             transaction: t,
           });
 
-          const validAnimalIds = [
-            ...new Set(
-              animalIds
-                .map((id) => Number(id))
-                .filter((id) => Number.isInteger(id) && id > 0)
-            ),
-          ];
+          const validAnimalIds = await filterValidIds(
+            friendlyAnimals,
+            [
+              ...new Set(
+                animalIds
+                  .map((item) => (typeof item === "object" && item !== null ? item.id : item))
+                  .map((id) => Number(id))
+                  .filter((id) => Number.isInteger(id) && id > 0)
+              ),
+            ]
+          );
 
           if (validAnimalIds.length > 0) {
             await propertiesAnimals.bulkCreate(

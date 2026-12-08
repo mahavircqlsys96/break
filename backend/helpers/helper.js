@@ -94,6 +94,19 @@ module.exports = {
   },
 
 
+  toImageUrl: (req, val) => {
+    if (!val) return null;
+    const raw = String(val).trim();
+    if (!raw) return null;
+    if (/^https?:\/\//i.test(raw)) return raw;
+    // Leave bare icon names (e.g. "Wifi", "Home") untouched for frontend icon components
+    const looksLikeFile = raw.includes('/') || /\.(png|jpe?g|webp|gif|svg)$/i.test(raw);
+    if (!looksLikeFile) return raw;
+    const clean = raw.replace(/^\/+/, '');
+    const withPrefix = clean.startsWith('images/') ? clean : `images/${clean}`;
+    const host = req && req.get ? `${req.protocol}://${req.get('host')}` : (process.env.BASE_URL || '').replace(/\/+$/, '');
+    return host ? `${host}/${withPrefix}` : `/${withPrefix}`;
+  },
   fileUpload: (file, folder) => {
     return new Promise((resolve, reject) => {
       if (!file) return reject(new Error("No file provided"));

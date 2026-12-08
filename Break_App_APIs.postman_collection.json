@@ -1165,7 +1165,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"propertyName\": \"Olive Grove Cottage\",\n  \"propertyTypeId\": 1,\n  \"description\": \"A peaceful farm oasis in Al Ain with private swimming pool, farm animals, shaded majlis and family barbecue area.\",\n  \"location\": \"Al Wathba, Abu Dhabi\",\n  \"latitude\": 24.2384,\n  \"longitude\": 54.7082,\n  \"price\": 1200,\n  \"bedroom\": 4,\n  \"bathroom\": 2,\n  \"guest\": 8,\n  \"amenityIds\": [\n    1,\n    2,\n    3,\n    4,\n    6,\n    17,\n    18,\n    24,\n    34,\n    35\n  ],\n  \"animalIds\": [\n    1,\n    2,\n    3,\n    4\n  ],\n  \"photos\": [\n    \"https://images.unsplash.com/photo-1512917774080-9991f1c4c750?q=80&w=2070&auto=format&fit=crop\",\n    \"https://images.unsplash.com/photo-1600585154340-be6161a56a0c?q=80&w=2070&auto=format&fit=crop\"\n  ]\n}",
+              "raw": "{\n  \"propertyName\": \"Olive Grove Cottage\",\n  \"propertyTypeId\": 1,\n  \"description\": \"A peaceful farm oasis in Al Ain with private swimming pool, farm animals, shaded majlis and family barbecue area.\",\n  \"location\": \"Al Wathba, Abu Dhabi\",\n  \"latitude\": 24.2384,\n  \"longitude\": 54.7082,\n  \"price\": 1200,\n  \"bedroom\": 4,\n  \"bathroom\": 2,\n  \"guest\": 8,\n  \"amenityIds\": [\n    1,\n    2,\n    3,\n    4,\n    6,\n    17,\n    18,\n    24,\n    34,\n    35\n  ],\n  \"animalIds\": [\n    2,\n    3,\n    4,\n    5\n  ],\n  \"photos\": [\n    \"https://images.unsplash.com/photo-1512917774080-9991f1c4c750?q=80&w=2070&auto=format&fit=crop\",\n    \"https://images.unsplash.com/photo-1600585154340-be6161a56a0c?q=80&w=2070&auto=format&fit=crop\"\n  ]\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -1400,6 +1400,11 @@
                   "type": "text"
                 },
                 {
+                  "key": "idDocumentExpiry",
+                  "value": "2029-12-31",
+                  "type": "text"
+                },
+                {
                   "key": "idDocumentFront",
                   "value": "",
                   "type": "file"
@@ -1461,6 +1466,11 @@
                 {
                   "key": "idDocumentNumber",
                   "value": "A12345678",
+                  "type": "text"
+                },
+                {
+                  "key": "idDocumentExpiry",
+                  "value": "2029-12-31",
                   "type": "text"
                 },
                 {

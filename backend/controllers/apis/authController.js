@@ -433,12 +433,16 @@ module.exports = {
         });
       }
 
-      const formatted = list.map((p) => ({
-        id: p.id,
-        title: p.title,
-        name: p.title,
-        icon: p.icon,
-      }));
+      const formatted = list.map((p) => {
+        const url = helper.toImageUrl(req, p.icon);
+        return {
+          id: p.id,
+          title: p.title,
+          name: p.title,
+          icon: url,
+          image: url,
+        };
+      });
 
       return helper.success(res, "Property types fetched", formatted);
     } catch (err) {
@@ -518,13 +522,17 @@ module.exports = {
         });
       }
 
-      const formatted = list.map((a) => ({
-        id: a.id,
-        title: a.title,
-        name: a.title,
-        icon: a.icon,
-        type: a.type || "Essentials",
-      }));
+      const formatted = list.map((a) => {
+        const url = helper.toImageUrl(req, a.icon);
+        return {
+          id: a.id,
+          title: a.title,
+          name: a.title,
+          icon: url,
+          image: url,
+          type: a.type || "Essentials",
+        };
+      });
 
       return helper.success(res, "Amenities fetched successfully", formatted);
     } catch (err) {
@@ -561,13 +569,16 @@ module.exports = {
         });
       }
 
-      const formatted = list.map((a) => ({
-        id: a.id,
-        title: a.title,
-        name: a.title,
-        image: a.image || a.icon,
-        icon: a.image || a.icon,
-      }));
+      const formatted = list.map((a) => {
+        const url = helper.toImageUrl(req, a.image || a.icon);
+        return {
+          id: a.id,
+          title: a.title,
+          name: a.title,
+          image: url,
+          icon: url,
+        };
+      });
 
       return helper.success(res, "Friendly animals fetched successfully", formatted);
     } catch (err) {

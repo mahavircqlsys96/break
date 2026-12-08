@@ -26,17 +26,20 @@ const ADMIN_COMMISSION_PERCENT = parseFloat(process.env.ADMIN_COMMISSION || 15);
 const sendBookingNotification = async (userId, senderId, title, message, referenceId) => {
   try {
     await notifications.create({
-      userId,
-      senderId,
-      title,
-      message,
-      type: 'booking',
-      referenceId,
+      senderId: senderId || null,
+      receivedId: userId,
+      notificationType: 'booking',
+      message: title ? `${title}: ${message}` : message,
+      requestId: referenceId || null,
+      isRead: 'no',
     });
-    const user = await users.findOne({ where: { id: userId } });
-    if (user && user.fcmToken) {
+    const user = await users.findOne({
+      where: { id: userId },
+      attributes: ['id', 'deviceToken', 'isNotification'],
+    });
+    if (user && user.deviceToken && user.isNotification !== 'Off') {
       await helper.sendPushNotification({
-        token: user.fcmToken,
+        token: user.deviceToken,
         title,
         body: message,
         type: 'booking',
@@ -49,6 +52,74 @@ const sendBookingNotification = async (userId, senderId, title, message, referen
   }
 };
 
+/**
+ * Shared promo validation & discount calculator.
+ * Ensures advertised default BREAK2026 exists if never created yet, while respecting admin edits/status.
+ */
+const evaluatePromoCode = async (rawCode, amount) => {
+  const code = String(rawCode || '').trim().toUpperCase();
+  if (!code) return { valid: false, error: 'Promo code is required' };
+
+  let promo = await promoCodes.findOne({ where: { code } });
+
+  if (!promo && code === 'BREAK2026') {
+    promo = await promoCodes.create({
+      code: 'BREAK2026',
+      title: 'Break Launch 2026',
+      description: '15% OFF Luxury Farms & Desert Retreats across the UAE',
+      discountType: 'percentage',
+      discountValue: 15,
+      minBookingAmount: 0,
+      maxDiscount: 500,
+      startDate: new Date('2026-01-01T00:00:00.000Z'),
+      endDate: new Date('2027-12-31T23:59:59.000Z'),
+      usageLimit: 1000,
+      usedCount: 0,
+      status: 'Active',
+    });
+  }
+
+  if (!promo) return { valid: false, error: 'Invalid promo code' };
+  if (promo.status !== 'Active') {
+    return { valid: false, error: 'This promo code is currently inactive' };
+  }
+
+  const now = new Date();
+  if (promo.startDate && new Date(promo.startDate) > now) {
+    return { valid: false, error: 'This promo code is not active yet' };
+  }
+  if (promo.endDate && new Date(promo.endDate) < now) {
+    return { valid: false, error: 'This promo code has expired' };
+  }
+  if (promo.usageLimit > 0 && promo.usedCount >= promo.usageLimit) {
+    return { valid: false, error: 'This promo code usage limit has been reached' };
+  }
+  if (promo.minBookingAmount > 0 && amount < parseFloat(promo.minBookingAmount)) {
+    return {
+      valid: false,
+      error: `Minimum booking amount of AED ${promo.minBookingAmount} required for this promo code`,
+    };
+  }
+
+  let discount = 0;
+  if (promo.discountType === 'percentage') {
+    discount = (amount * parseFloat(promo.discountValue)) / 100;
+    if (promo.maxDiscount && discount > parseFloat(promo.maxDiscount)) {
+      discount = parseFloat(promo.maxDiscount);
+    }
+  } else {
+    discount = parseFloat(promo.discountValue);
+  }
+
+  if (discount > amount) discount = amount;
+  return {
+    valid: true,
+    promo,
+    discount,
+    finalAmount: Math.max(0, amount - discount),
+  };
+};
+
 module.exports = {
   /**
    * Validate / Apply Promo Code (Checkout Screen)
@@ -58,54 +129,17 @@ module.exports = {
       const code = req.body.promoCode || req.body.code;
       const amount = parseFloat(req.body.bookingAmount || req.body.amount || 0);
 
-      if (!code) return helper.failed(res, 'Promo code is required');
+      const check = await evaluatePromoCode(code, amount);
+      if (!check.valid) return helper.failed(res, check.error);
 
-      const promo = await promoCodes.findOne({
-        where: { code: String(code).trim().toUpperCase() },
-      });
-
-      if (!promo) return helper.failed(res, 'Invalid promo code');
-      if (promo.status !== 'Active') return helper.failed(res, 'This promo code is currently inactive');
-
-      const now = new Date();
-      if (promo.startDate && new Date(promo.startDate) > now) {
-        return helper.failed(res, 'This promo code is not active yet');
-      }
-      if (promo.endDate && new Date(promo.endDate) < now) {
-        return helper.failed(res, 'This promo code has expired');
-      }
-
-      if (promo.usageLimit > 0 && promo.usedCount >= promo.usageLimit) {
-        return helper.failed(res, 'This promo code usage limit has been reached');
-      }
-
-      if (promo.minBookingAmount > 0 && amount < parseFloat(promo.minBookingAmount)) {
-        return helper.failed(
-          res,
-          `Minimum booking amount of AED ${promo.minBookingAmount} required for this promo code`
-        );
-      }
-
-      let discount = 0;
-      if (promo.discountType === 'percentage') {
-        discount = (amount * parseFloat(promo.discountValue)) / 100;
-        if (promo.maxDiscount && discount > parseFloat(promo.maxDiscount)) {
-          discount = parseFloat(promo.maxDiscount);
-        }
-      } else {
-        discount = parseFloat(promo.discountValue);
-      }
-
-      if (discount > amount) discount = amount;
-      const finalAmount = Math.max(0, amount - discount);
-
+      const { promo, discount, finalAmount } = check;
       return helper.success(res, 'Promo code applied successfully', {
         promoCode: promo.code,
         discountType: promo.discountType,
         discountValue: promo.discountValue,
         discountAmount: discount,
         originalAmount: amount,
-        finalAmount: finalAmount,
+        finalAmount,
       });
     } catch (error) {
       console.log('VALIDATE PROMO ERROR:', error);
@@ -178,24 +212,26 @@ module.exports = {
       // 1. Verify Property
       const property = await properties.findOne({
         where: { id: propertyId, deletedAt: null },
-        include: [{ model: users, as: 'host', attributes: ['id', 'name', 'fcmToken'] }],
+        include: [{ model: users, as: 'host', attributes: ['id', 'name', 'deviceToken'] }],
       });
       if (!property) return helper.failed(res, 'Property not found');
 
-      // 2. Calculate Nights
-      const inDate = new Date(checkInStr);
-      const outDate = new Date(checkOutStr);
-      const diffTime = outDate.getTime() - inDate.getTime();
-      const nights = Math.max(1, Math.round(diffTime / (1000 * 60 * 60 * 24)));
+      // 2. Calculate Nights (UTC-safe to prevent timezone date shifts)
+      const [inY, inM, inD] = String(checkInStr).split('-').map(Number);
+      const [outY, outM, outD] = String(checkOutStr).split('-').map(Number);
+      const inMs = Date.UTC(inY, inM - 1, inD);
+      const outMs = Date.UTC(outY, outM - 1, outD);
 
-      if (outDate <= inDate) {
+      if (isNaN(inMs) || isNaN(outMs) || outMs <= inMs) {
         return helper.failed(res, 'Check-out date must be after check-in date');
       }
+
+      const nights = Math.max(1, Math.round((outMs - inMs) / (1000 * 60 * 60 * 24)));
 
       // 3. Generate Calendar Stay Dates
       const stayDates = [];
       for (let i = 0; i < nights; i++) {
-        const d = new Date(inDate.getFullYear(), inDate.getMonth(), inDate.getDate() + i, 12, 0, 0);
+        const d = new Date(Date.UTC(inY, inM - 1, inD + i));
         stayDates.push(d.toISOString().slice(0, 10));
       }
 
@@ -226,21 +262,11 @@ module.exports = {
       let appliedPromoCode = null;
 
       if (req.body.promoCode) {
-        const promo = await promoCodes.findOne({
-          where: { code: String(req.body.promoCode).trim().toUpperCase(), status: 'Active' },
-        });
-        if (promo) {
-          if (promo.discountType === 'percentage') {
-            promoDiscount = (subtotal * parseFloat(promo.discountValue)) / 100;
-            if (promo.maxDiscount && promoDiscount > parseFloat(promo.maxDiscount)) {
-              promoDiscount = parseFloat(promo.maxDiscount);
-            }
-          } else {
-            promoDiscount = parseFloat(promo.discountValue);
-          }
-          if (promoDiscount > subtotal) promoDiscount = subtotal;
-          appliedPromoCode = promo.code;
-          await promo.increment('usedCount');
+        const promoCheck = await evaluatePromoCode(req.body.promoCode, subtotal);
+        if (promoCheck.valid) {
+          promoDiscount = promoCheck.discount;
+          appliedPromoCode = promoCheck.promo.code;
+          await promoCheck.promo.increment('usedCount');
         }
       }
 

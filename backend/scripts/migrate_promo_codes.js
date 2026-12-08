@@ -25,6 +25,20 @@ async function migrate() {
     if (count === 0) {
       const seedPromos = [
         {
+          code: 'BREAK2026',
+          title: 'Break Launch 2026',
+          description: '15% OFF Luxury Farms & Desert Retreats across the UAE',
+          discountType: 'percentage',
+          discountValue: 15,
+          minBookingAmount: 0,
+          maxDiscount: 500,
+          startDate: new Date('2026-01-01'),
+          endDate: new Date('2027-12-31'),
+          usageLimit: 1000,
+          usedCount: 0,
+          status: 'Active'
+        },
+        {
           code: 'WELCOME100',
           title: 'New User Welcome Gift',
           description: 'Flat AED 100 off on your first Break booking',

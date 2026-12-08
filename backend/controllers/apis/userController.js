@@ -132,9 +132,26 @@ module.exports = {
         limit: 10,
       });
 
-      // Format properties for client
+      // Format properties & categories for client
+      const formattedCategories = categories.map((c) => {
+        const item = c.toJSON();
+        return {
+          ...item,
+          icon: helper.toImageUrl(req, item.icon),
+        };
+      });
+
       const formattedProperties = featuredProperties.map((p) => {
         const item = p.toJSON();
+        if (item.propertyType && item.propertyType.icon) {
+          item.propertyType.icon = helper.toImageUrl(req, item.propertyType.icon);
+        }
+        if (Array.isArray(item.propertiesPhotos)) {
+          item.propertiesPhotos = item.propertiesPhotos.map((ph) => ({
+            ...ph,
+            image: helper.toImageUrl(req, ph.image),
+          }));
+        }
         return {
           ...item,
           name: item.basicInfo || '—',
@@ -154,7 +171,7 @@ module.exports = {
             discount: '15% OFF',
           },
         ],
-        categories,
+        categories: formattedCategories,
         destinations,
         featuredProperties: formattedProperties,
       });
@@ -397,9 +414,17 @@ module.exports = {
    */
   getFaqs: async (req, res) => {
     try {
+      const whereClause = { status: 'Active' };
+      if (req.query.category) {
+        whereClause.category = req.query.category;
+      }
+      if (req.query.targetAudience) {
+        whereClause.targetAudience = req.query.targetAudience;
+      }
+
       const list = await faqs.findAll({
-        where: { status: 'Active' },
-        order: [['order', 'ASC'], ['id', 'ASC']],
+        where: whereClause,
+        order: [['sortOrder', 'ASC'], ['id', 'ASC']],
       });
 
       return helper.success(res, 'FAQs fetched successfully', list);

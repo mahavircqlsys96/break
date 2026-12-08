@@ -22,11 +22,6 @@ module.exports = function (sequelize, DataTypes) {
         model: 'amenities',
         key: 'id'
       }
-    },
-    status: {
-      type: DataTypes.ENUM('Active', 'Inactive'),
-      allowNull: false,
-      defaultValue: "Active"
     }
 
   }, {

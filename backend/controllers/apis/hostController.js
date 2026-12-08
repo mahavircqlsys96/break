@@ -561,6 +561,13 @@ module.exports = {
       const userId = req.auth.id;
       const idDocumentType = normalizedType;
       const idDocumentNumber = req.body.idDocumentNumber || req.body.idNumber || null;
+      const rawExpiry =
+        req.body.idDocumentExpiry ||
+        req.body.idExpiryDate ||
+        req.body.expiryDate ||
+        null;
+      const idDocumentExpiry =
+        rawExpiry && String(rawExpiry).trim() ? String(rawExpiry).trim() : null;
 
       let idDocumentFront = null;
       let idDocumentBack = null;
@@ -600,6 +607,7 @@ module.exports = {
       let updateData = {
         idDocumentType,
         idDocumentNumber,
+        idDocumentExpiry: idDocumentType === 'UAE Pass' ? null : idDocumentExpiry,
         idDocumentFront,
         idDocumentBack,
         selfieImage,
@@ -621,6 +629,7 @@ module.exports = {
           'id',
           'idDocumentType',
           'idDocumentNumber',
+          'idDocumentExpiry',
           'idDocumentFront',
           'idDocumentBack',
           'selfieImage',
