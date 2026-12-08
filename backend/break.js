@@ -41,7 +41,11 @@ DATABASE + MODELS
 */
 const db = require('./models');
 const ensureCatalogAssets = require('./scripts/ensure_catalog_assets');
-ensureCatalogAssets(db);
+const ensureSchema = require('./scripts/ensure_schema');
+const startupReady = Promise.all([
+  ensureSchema(db),
+  ensureCatalogAssets(db),
+]);
 // require('./models/associations')(db);
 
 /*
@@ -86,8 +90,11 @@ app.use(fileUpload());
 ROUTES MOUNT
 =========================================
 */
+app.use((req, res, next) => {
+  startupReady.then(() => next()).catch(() => next());
+});
 app.use('/admin', AdminRouter);
-app.use('/api/v1/', apisRouter(io));
+app.use('/api', apisRouter(io));
 
 require('./socket/socket')(io);
 
