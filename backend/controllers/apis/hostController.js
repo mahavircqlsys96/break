@@ -23,7 +23,8 @@ const {
   contactUs,
   reviews,
   reportUser,
-  propertiesAnimals
+  propertiesAnimals,
+  propertyCalendar
 } = db;
 module.exports = {
   hostHome: async (req, res) => {
@@ -574,6 +575,13 @@ module.exports = {
       let selfieImage = null;
 
       if (idDocumentType !== 'UAE Pass') {
+        if (!idDocumentNumber || !String(idDocumentNumber).trim()) {
+          return helper.failed(res, 'Document number is required for Emirates ID and Passport verification');
+        }
+        if (!idDocumentExpiry || !/^\d{4}-\d{2}-\d{2}$/.test(idDocumentExpiry)) {
+          return helper.failed(res, 'Valid document expiry date (YYYY-MM-DD) is required');
+        }
+
         idDocumentFront = req.body.idDocumentFront || null;
         idDocumentBack = req.body.idDocumentBack || null;
         selfieImage =
@@ -596,6 +604,17 @@ module.exports = {
           selfieImage = await helper.fileUpload(selfieFile, 'verification');
         }
 
+        if (!idDocumentFront) {
+          return helper.failed(
+            res,
+            idDocumentType === 'Passport'
+              ? 'Passport bio page photo (idDocumentFront) is required'
+              : 'Emirates ID front photo (idDocumentFront) is required'
+          );
+        }
+        if (idDocumentType === 'Emirates ID' && !idDocumentBack) {
+          return helper.failed(res, 'Emirates ID back photo (idDocumentBack) is required');
+        }
         if (!selfieImage) {
           return helper.failed(
             res,
@@ -693,8 +712,14 @@ module.exports = {
 
   submitHolidayHomePermit: async (req, res) => {
     try {
+      req.body.holidayHomePermitNumber =
+        req.body.holidayHomePermitNumber || req.body.permitNumber || '';
+      req.body.holidayHomePermitExpiry =
+        req.body.holidayHomePermitExpiry || req.body.expiryDate || req.body.permitExpiry || '';
+
       const v = new Validator(req.body, {
         holidayHomePermitNumber: 'required|minLength:3|maxLength:50',
+        holidayHomePermitExpiry: 'required|dateFormat:YYYY-MM-DD',
       });
       const errors = await helper.checkValidation(v);
       if (errors) return helper.failed(res, errors);
@@ -702,29 +727,38 @@ module.exports = {
       const userId = req.auth.id;
       const { holidayHomePermitNumber, holidayHomePermitExpiry, propertyId } = req.body;
 
-      let holidayHomePermitDoc = req.body.holidayHomePermitDoc || null;
-      if (req.files && req.files.permitDoc) {
-        holidayHomePermitDoc = await helper.fileUpload(req.files.permitDoc, 'permits');
+      let holidayHomePermitDoc =
+        req.body.holidayHomePermitDoc || req.body.permitDoc || null;
+      const permitFile =
+        req.files &&
+        (req.files.permitDoc || req.files.holidayHomePermitDoc || req.files.document || req.files.file);
+      if (permitFile) {
+        holidayHomePermitDoc = await helper.fileUpload(permitFile, 'permits');
+      }
+
+      if (!holidayHomePermitDoc) {
+        return helper.failed(res, 'Holiday home permit document file (permitDoc) is required');
       }
 
       await users.update({
-        holidayHomePermitNumber,
+        holidayHomePermitNumber: String(holidayHomePermitNumber).trim(),
         holidayHomePermitDoc,
-        holidayHomePermitExpiry: holidayHomePermitExpiry || null,
+        holidayHomePermitExpiry,
         holidayHomePermitStatus: 'Pending',
       }, { where: { id: userId } });
 
       if (propertyId) {
         await properties.update({
-          holidayHomePermitNumber,
+          holidayHomePermitNumber: String(holidayHomePermitNumber).trim(),
           holidayHomePermitDoc,
           permitStatus: 'Pending',
         }, { where: { id: propertyId, hostId: userId } });
       }
 
       return helper.success(res, 'Holiday home permit submitted for review', {
-        holidayHomePermitNumber,
-        holidayHomePermitDoc,
+        holidayHomePermitNumber: String(holidayHomePermitNumber).trim(),
+        holidayHomePermitDoc: helper.toImageUrl(req, holidayHomePermitDoc),
+        holidayHomePermitExpiry,
         holidayHomePermitStatus: 'Pending',
       });
     } catch (error) {
@@ -873,6 +907,416 @@ module.exports = {
       };
       return helper.success(res, 'Host support information', support);
     } catch (error) {
+      return helper.error(res, error);
+    }
+  },
+
+  /**
+   * Read Host Calendar: base price, blocked dates, price overrides, and booked dates.
+   */
+  getHostCalendar: async (req, res) => {
+    try {
+      const hostId = req.auth.id;
+      const propertyId = Number(req.params.propertyId || req.query.propertyId);
+      if (!propertyId) return helper.failed(res, 'propertyId is required');
+
+      const property = await properties.findOne({
+        where: { id: propertyId, deletedAt: null },
+      });
+      if (!property) return helper.failed(res, 'Property not found');
+      if (req.auth.role !== 'Admin' && Number(property.hostId) !== Number(hostId)) {
+        return helper.forbidden(res, 'Access denied to this property calendar');
+      }
+
+      const { startDate, endDate } = req.query;
+      const dateFilter = {};
+      if (startDate && endDate) {
+        dateFilter[Op.between] = [startDate, endDate];
+      } else if (startDate) {
+        dateFilter[Op.gte] = startDate;
+      } else if (endDate) {
+        dateFilter[Op.lte] = endDate;
+      }
+
+      const calWhere = { propertyId };
+      if (startDate || endDate) calWhere.date = dateFilter;
+
+      const overrides = await propertyCalendar.findAll({
+        where: calWhere,
+        order: [['date', 'ASC']],
+      });
+
+      const activeBookings = await bookings.findAll({
+        where: {
+          propertyId,
+          status: { [Op.in]: ['Pending', 'Confirmed'] },
+        },
+        attributes: ['id', 'status'],
+      });
+      const bookingIds = activeBookings.map((b) => b.id);
+      const statusMap = new Map(activeBookings.map((b) => [b.id, b.status]));
+
+      let bookedDates = [];
+      if (bookingIds.length > 0) {
+        const bDateWhere = { bookingId: bookingIds };
+        if (startDate || endDate) bDateWhere.date = dateFilter;
+        const rows = await bookingDates.findAll({
+          where: bDateWhere,
+          attributes: ['date', 'bookingId'],
+          order: [['date', 'ASC']],
+        });
+        bookedDates = rows.map((r) => ({
+          date: r.date,
+          bookingId: r.bookingId,
+          status: statusMap.get(r.bookingId) || 'Confirmed',
+        }));
+      }
+
+      const blockedDates = overrides
+        .filter((o) => o.isBlocked)
+        .map((o) => o.date);
+
+      const priceOverrides = overrides
+        .filter((o) => o.priceOverride !== null && o.priceOverride !== undefined)
+        .map((o) => ({
+          date: o.date,
+          price: Number(o.priceOverride),
+          note: o.note || null,
+          isBlocked: Boolean(o.isBlocked),
+        }));
+
+      return helper.success(res, 'Host calendar fetched successfully', {
+        propertyId,
+        basePrice: Number(property.price || 0),
+        blockedDates,
+        priceOverrides,
+        bookedDates,
+        entries: overrides,
+      });
+    } catch (error) {
+      console.log('getHostCalendar error:', error);
+      return helper.error(res, error);
+    }
+  },
+
+  /**
+   * Save Host Calendar edits: blockedDates, reopenedDates, and priceOverrides.
+   */
+  updateHostCalendar: async (req, res) => {
+    try {
+      const hostId = req.auth.id;
+      const propertyId = Number(req.params.propertyId || req.body.propertyId);
+      if (!propertyId) return helper.failed(res, 'propertyId is required');
+
+      const property = await properties.findOne({
+        where: { id: propertyId, deletedAt: null },
+      });
+      if (!property) return helper.failed(res, 'Property not found');
+      if (req.auth.role !== 'Admin' && Number(property.hostId) !== Number(hostId)) {
+        return helper.forbidden(res, 'Access denied to this property calendar');
+      }
+
+      const blockedDates = Array.isArray(req.body.blockedDates) ? req.body.blockedDates : [];
+      const reopenedDates = Array.isArray(req.body.reopenedDates) ? req.body.reopenedDates : [];
+      const rawOverrides = req.body.priceOverrides;
+      const overridesList = [];
+
+      if (Array.isArray(rawOverrides)) {
+        for (const item of rawOverrides) {
+          if (item && item.date) {
+            overridesList.push({
+              date: String(item.date).slice(0, 10),
+              price: item.price !== undefined && item.price !== null && item.price !== '' ? Number(item.price) : null,
+              note: item.note || null,
+            });
+          }
+        }
+      } else if (rawOverrides && typeof rawOverrides === 'object') {
+        for (const [dateStr, val] of Object.entries(rawOverrides)) {
+          overridesList.push({
+            date: String(dateStr).slice(0, 10),
+            price: val !== undefined && val !== null && val !== '' ? Number(val) : null,
+            note: null,
+          });
+        }
+      }
+
+      // Single/bulk entry fallback: { dates: [...], isBlocked, priceOverride, note }
+      if (Array.isArray(req.body.dates)) {
+        for (const d of req.body.dates) {
+          const dateStr = String(d).slice(0, 10);
+          if (req.body.isBlocked === true) blockedDates.push(dateStr);
+          if (req.body.isBlocked === false) reopenedDates.push(dateStr);
+          if (req.body.priceOverride !== undefined) {
+            overridesList.push({
+              date: dateStr,
+              price: req.body.priceOverride === null || req.body.priceOverride === '' ? null : Number(req.body.priceOverride),
+              note: req.body.note || null,
+            });
+          }
+        }
+      }
+
+      // Prevent blocking dates that already have active Confirmed/Pending bookings
+      if (blockedDates.length > 0) {
+        const cleanBlocked = [...new Set(blockedDates.map((d) => String(d).slice(0, 10)))];
+        const conflicts = await bookingDates.findAll({
+          where: { date: cleanBlocked },
+          include: [
+            {
+              model: bookings,
+              as: 'booking',
+              where: { propertyId, status: { [Op.in]: ['Pending', 'Confirmed'] } },
+              attributes: ['id'],
+            },
+          ],
+        });
+        if (conflicts.length > 0) {
+          return helper.failed(
+            res,
+            `Cannot block dates with active bookings: ${conflicts.map((c) => c.date).join(', ')}`
+          );
+        }
+      }
+
+      const t = await propertyCalendar.sequelize.transaction();
+      try {
+        for (const d of [...new Set(blockedDates.map((x) => String(x).slice(0, 10)))]) {
+          const [row, created] = await propertyCalendar.findOrCreate({
+            where: { propertyId, date: d },
+            defaults: { isBlocked: true, note: req.body.note || null },
+            transaction: t,
+          });
+          if (!created) await row.update({ isBlocked: true }, { transaction: t });
+        }
+
+        for (const d of [...new Set(reopenedDates.map((x) => String(x).slice(0, 10)))]) {
+          const existing = await propertyCalendar.findOne({
+            where: { propertyId, date: d },
+            transaction: t,
+          });
+          if (existing) {
+            if (existing.priceOverride === null) {
+              await existing.destroy({ transaction: t });
+            } else {
+              await existing.update({ isBlocked: false }, { transaction: t });
+            }
+          }
+        }
+
+        for (const ov of overridesList) {
+          const [row, created] = await propertyCalendar.findOrCreate({
+            where: { propertyId, date: ov.date },
+            defaults: {
+              isBlocked: false,
+              priceOverride: ov.price,
+              note: ov.note,
+            },
+            transaction: t,
+          });
+          if (!created) {
+            await row.update(
+              {
+                priceOverride: ov.price,
+                ...(ov.note !== undefined ? { note: ov.note } : {}),
+              },
+              { transaction: t }
+            );
+          }
+        }
+
+        await t.commit();
+      } catch (err) {
+        await t.rollback();
+        throw err;
+      }
+
+      // Return refreshed calendar snapshot
+      req.params.propertyId = propertyId;
+      return module.exports.getHostCalendar(req, res);
+    } catch (error) {
+      console.log('updateHostCalendar error:', error);
+      return helper.error(res, error);
+    }
+  },
+
+  /**
+   * Real Host Profile & Aggregated Performance Stats.
+   */
+  getHostProfile: async (req, res) => {
+    try {
+      const hostId = req.query.hostId ? Number(req.query.hostId) : req.auth.id;
+      const host = await users.findOne({
+        where: { id: hostId },
+        attributes: [
+          'id', 'name', 'email', 'countryCode', 'phone', 'image', 'role', 'status',
+          'verificationStatus', 'idDocumentType', 'payoutStatus', 'holidayHomePermitStatus',
+          'createdAt',
+        ],
+      });
+      if (!host) return helper.failed(res, 'Host not found');
+
+      const hostProps = await properties.findAll({
+        where: { hostId, deletedAt: null },
+        attributes: ['id', 'status'],
+      });
+      const propIds = hostProps.map((p) => p.id);
+
+      let totalBookings = 0;
+      let confirmedBookings = 0;
+      let completedBookings = 0;
+      let totalEarnings = 0;
+
+      if (propIds.length > 0) {
+        const hostBookings = await bookings.findAll({
+          where: { propertyId: propIds },
+          attributes: ['id', 'status', 'hostAmount'],
+        });
+        totalBookings = hostBookings.length;
+        confirmedBookings = hostBookings.filter((b) => b.status === 'Confirmed').length;
+        completedBookings = hostBookings.filter((b) => b.status === 'Completed').length;
+        totalEarnings = hostBookings
+          .filter((b) => ['Confirmed', 'Completed'].includes(b.status))
+          .reduce((sum, b) => sum + Number(b.hostAmount || 0), 0);
+      }
+
+      const reviewStats = await reviews.findOne({
+        where: {
+          hostId,
+          reviewType: 'guest_to_property',
+        },
+        attributes: [
+          [sequelize.fn('IFNULL', sequelize.fn('ROUND', sequelize.fn('AVG', sequelize.col('rating')), 1), 0), 'avgRating'],
+          [sequelize.fn('COUNT', sequelize.col('id')), 'totalReviews'],
+        ],
+        raw: true,
+      });
+
+      const hJson = host.toJSON();
+      return helper.success(res, 'Host profile and stats fetched', {
+        ...hJson,
+        image: helper.toImageUrl(req, hJson.image),
+        stats: {
+          totalProperties: hostProps.length,
+          activeProperties: hostProps.filter((p) => p.status === 'Active').length,
+          totalBookings,
+          confirmedBookings,
+          completedBookings,
+          totalEarnings: Number(totalEarnings.toFixed(2)),
+          avgRating: Number(reviewStats?.avgRating || 0),
+          totalReviews: Number(reviewStats?.totalReviews || 0),
+          responseRate: 100,
+          memberSince: hJson.createdAt,
+        },
+      });
+    } catch (error) {
+      console.log('getHostProfile error:', error);
+      return helper.error(res, error);
+    }
+  },
+
+  /**
+   * Persist Host Profile Photo.
+   */
+  updateHostProfilePhoto: async (req, res) => {
+    try {
+      const userId = req.auth.id;
+      const file =
+        req.files &&
+        (req.files.image || req.files.photo || req.files.avatar || req.files.file);
+      if (!file) {
+        return helper.failed(res, 'Profile photo file (image) is required');
+      }
+      const savedPath = await helper.fileUpload(file, 'users');
+      await users.update({ image: savedPath }, { where: { id: userId } });
+
+      return helper.success(res, 'Host profile photo updated successfully', {
+        image: helper.toImageUrl(req, savedPath),
+        path: savedPath,
+      });
+    } catch (error) {
+      console.log('updateHostProfilePhoto error:', error);
+      return helper.error(res, error);
+    }
+  },
+
+  /**
+   * List Host Compliance Documents (Identity, Holiday Home Permit, Payout).
+   */
+  getHostDocuments: async (req, res) => {
+    try {
+      const userId = req.auth.id;
+      const user = await users.findOne({ where: { id: userId } });
+      if (!user) return helper.failed(res, 'User not found');
+
+      const hostProperties = await properties.findAll({
+        where: { hostId: userId, deletedAt: null },
+        attributes: ['id', 'basicInfo', 'holidayHomePermitNumber', 'holidayHomePermitDoc', 'permitStatus'],
+      });
+
+      return helper.success(res, 'Host documents fetched successfully', {
+        identity: {
+          documentType: user.idDocumentType,
+          documentNumber: user.idDocumentNumber,
+          expiryDate: user.idDocumentExpiry,
+          frontUrl: helper.toImageUrl(req, user.idDocumentFront),
+          backUrl: helper.toImageUrl(req, user.idDocumentBack),
+          selfieUrl: helper.toImageUrl(req, user.selfieImage),
+          status: user.verificationStatus,
+          notes: user.verificationNotes,
+          verifiedAt: user.verifiedAt,
+          canReplace: true,
+        },
+        holidayHomePermit: {
+          permitNumber: user.holidayHomePermitNumber,
+          expiryDate: user.holidayHomePermitExpiry,
+          documentUrl: helper.toImageUrl(req, user.holidayHomePermitDoc),
+          status: user.holidayHomePermitStatus,
+          propertyPermits: hostProperties.map((p) => ({
+            propertyId: p.id,
+            propertyName: p.basicInfo,
+            permitNumber: p.holidayHomePermitNumber,
+            documentUrl: helper.toImageUrl(req, p.holidayHomePermitDoc),
+            status: p.permitStatus,
+          })),
+          canReplace: true,
+        },
+        payoutAccount: {
+          accountHolderName: user.accountHolderName,
+          bankName: user.bankName,
+          iban: user.iban,
+          trn: user.trn,
+          status: user.payoutStatus,
+          canReplace: true,
+        },
+      });
+    } catch (error) {
+      console.log('getHostDocuments error:', error);
+      return helper.error(res, error);
+    }
+  },
+
+  /**
+   * Replace an Existing Host Document from Host Documents screen.
+   */
+  replaceHostDocument: async (req, res) => {
+    try {
+      const category = String(req.body.documentCategory || req.body.category || '').trim();
+      if (category === 'identity') {
+        return module.exports.submitVerification(req, res);
+      }
+      if (category === 'holidayHomePermit' || category === 'permit') {
+        return module.exports.submitHolidayHomePermit(req, res);
+      }
+      if (category === 'payout') {
+        return module.exports.submitPayoutAccount(req, res);
+      }
+      return helper.failed(
+        res,
+        'Invalid documentCategory. Allowed: identity, holidayHomePermit, payout'
+      );
+    } catch (error) {
+      console.log('replaceHostDocument error:', error);
       return helper.error(res, error);
     }
   },

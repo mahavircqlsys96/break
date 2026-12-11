@@ -82,6 +82,18 @@ module.exports = function(sequelize, DataTypes) {
       type: DataTypes.ENUM('Pending','Confirmed','Cancelled','Completed','Rejected'),
       allowNull: false,
       defaultValue: "Pending"
+    },
+    bookingNumber: {
+      type: DataTypes.STRING(40),
+      allowNull: true
+    },
+    cancellationReason: {
+      type: DataTypes.TEXT,
+      allowNull: true
+    },
+    cancelledAt: {
+      type: DataTypes.DATE,
+      allowNull: true
     }
   }, {
     sequelize,

@@ -1,0 +1,389 @@
+{
+  "info": {
+    "name": "Break — Socket.IO Events Collection",
+    "version": "2.0.0",
+    "description": "Complete Socket.IO event collection for Guest App, Host App, Presence, Typing, Read Receipts, Chat Lifecycle, Moderation, and Break Support Chat.",
+    "serverUrl": "https://app.xviv.ae",
+    "localServerUrl": "http://localhost:5001",
+    "transports": ["websocket", "polling"]
+  },
+  "variables": {
+    "token": "{{jwt_token}}",
+    "receiverId": 2,
+    "roomId": 1,
+    "propertyId": 1,
+    "bookingId": 1
+  },
+  "groups": [
+    {
+      "name": "01. Connection & Presence",
+      "events": [
+        {
+          "name": "connectUser",
+          "direction": "client_to_server_and_ack",
+          "emitEvent": "connectUser",
+          "listenEvent": "connectUser",
+          "emitPayload": {
+            "token": "{{token}}"
+          },
+          "responseExample": {
+            "code": 200,
+            "message": "User connected successfully",
+            "body": {
+              "userId": 5,
+              "socketId": "s_9xAbCdEf",
+              "totalUnread": 2
+            }
+          }
+        },
+        {
+          "name": "userPresence (Broadcast)",
+          "direction": "server_to_client",
+          "listenEvent": "userPresence",
+          "responseExample": {
+            "userId": 5,
+            "isOnline": true,
+            "lastSeenAt": "2026-12-11T03:20:00.000Z"
+          }
+        },
+        {
+          "name": "getUserPresence",
+          "direction": "client_to_server_and_ack",
+          "emitEvent": "getUserPresence",
+          "listenEvent": "getUserPresence",
+          "emitPayload": {
+            "token": "{{token}}",
+            "userIds": [2, 5, 10]
+          },
+          "responseExample": {
+            "code": 200,
+            "message": "Presence fetched",
+            "body": [
+              {
+                "userId": 2,
+                "isOnline": true,
+                "lastSeenAt": "2026-12-11T03:18:10.000Z"
+              }
+            ]
+          }
+        },
+        {
+          "name": "typing / typingIndicator",
+          "direction": "bidirectional",
+          "emitEvent": "typing",
+          "listenEvent": "typingIndicator",
+          "emitPayload": {
+            "token": "{{token}}",
+            "roomId": 1,
+            "receiverId": 2,
+            "isTyping": true
+          },
+          "responseExample": {
+            "roomId": 1,
+            "userId": 5,
+            "isTyping": true
+          }
+        },
+        {
+          "name": "stopTyping",
+          "direction": "bidirectional",
+          "emitEvent": "stopTyping",
+          "listenEvent": "typingIndicator",
+          "emitPayload": {
+            "token": "{{token}}",
+            "roomId": 1,
+            "receiverId": 2
+          },
+          "responseExample": {
+            "roomId": 1,
+            "userId": 5,
+            "isTyping": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "02. Pre-Booking Room & Messaging",
+      "events": [
+        {
+          "name": "initChat / joinRoom (Pre-booking or Booking)",
+          "direction": "client_to_server_and_ack",
+          "emitEvent": "initChat",
+          "aliasEmitEvent": "joinRoom",
+          "listenEvent": "initChat",
+          "emitPayload": {
+            "token": "{{token}}",
+            "receiverId": 2,
+            "propertyId": 1,
+            "bookingId": null
+          },
+          "responseExample": {
+            "code": 200,
+            "message": "Chat room ready",
+            "body": {
+              "roomId": 1,
+              "propertyId": 1,
+              "bookingId": null,
+              "roomType": "direct",
+              "otherUser": {
+                "id": 2,
+                "name": "Abdulla Al-Falasi",
+                "image": "/images/users/host.jpg",
+                "role": "Host",
+                "isOnline": true,
+                "lastSeenAt": "2026-12-11T03:18:10.000Z"
+              },
+              "blockByMe": false,
+              "blockByOther": false
+            }
+          }
+        },
+        {
+          "name": "sendMessage (Text)",
+          "direction": "bidirectional",
+          "emitEvent": "sendMessage",
+          "listenEvents": ["sendMessage", "newMessage", "message_alert"],
+          "emitPayload": {
+            "token": "{{token}}",
+            "receiverId": 2,
+            "propertyId": 1,
+            "bookingId": 1,
+            "message": "Hi! Is early check-in possible?",
+            "messageType": "text"
+          },
+          "responseExample": {
+            "code": 200,
+            "message": "Message sent successfully",
+            "body": {
+              "id": 101,
+              "messageId": 101,
+              "roomId": 1,
+              "bookingId": 1,
+              "propertyId": 1,
+              "senderId": 5,
+              "receiverId": 2,
+              "message": "Hi! Is early check-in possible?",
+              "messageType": "text",
+              "mediaUrl": null,
+              "metadata": null,
+              "isRead": false,
+              "readAt": null,
+              "unreadCount": 1,
+              "totalUnreadCount": 3,
+              "createdAt": "2026-12-11T03:21:00.000Z",
+              "isMine": true
+            }
+          }
+        },
+        {
+          "name": "sendMessage (Photo Attachment)",
+          "direction": "bidirectional",
+          "emitEvent": "sendMessage",
+          "listenEvents": ["sendMessage", "newMessage", "message_alert"],
+          "emitPayload": {
+            "token": "{{token}}",
+            "receiverId": 2,
+            "message": "Gate entrance photo",
+            "messageType": "image",
+            "mediaUrl": "https://app.xviv.ae/images/users/sample.jpg"
+          }
+        },
+        {
+          "name": "sendMessage (Check-In Guide Card)",
+          "direction": "bidirectional",
+          "emitEvent": "sendMessage",
+          "listenEvents": ["sendMessage", "newMessage", "message_alert"],
+          "emitPayload": {
+            "token": "{{token}}",
+            "receiverId": 5,
+            "bookingId": 1,
+            "message": "Shared check-in instructions",
+            "messageType": "checkin_guide",
+            "metadata": {
+              "bookingId": 1,
+              "checkInTime": "15:00",
+              "checkOutTime": "11:00",
+              "doorCode": "4829#",
+              "wifiName": "BreakFarm_5G",
+              "wifiPassword": "desert2026",
+              "parkingInfo": "Shaded carport on left"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "03. Inbox, History, Read Receipts & Reconnect Sync",
+      "events": [
+        {
+          "name": "inbox",
+          "direction": "client_to_server_and_ack",
+          "emitEvent": "inbox",
+          "listenEvent": "inbox",
+          "emitPayload": {
+            "token": "{{token}}",
+            "page": 1,
+            "limit": 20
+          },
+          "responseExample": {
+            "code": 200,
+            "message": "Inbox retrieved successfully",
+            "pagination": {
+              "total": 1,
+              "page": 1,
+              "limit": 20,
+              "totalPages": 1
+            },
+            "body": [
+              {
+                "roomId": 1,
+                "roomType": "direct",
+                "bookingId": 1,
+                "propertyId": 1,
+                "lastMessage": "Hi! Is early check-in possible?",
+                "lastMessageId": 101,
+                "lastMessageType": "text",
+                "lastMessageTime": "2026-12-11T03:21:00.000Z",
+                "unreadCount": 2
+              }
+            ]
+          }
+        },
+        {
+          "name": "getMessages",
+          "direction": "client_to_server_and_ack",
+          "emitEvent": "getMessages",
+          "listenEvent": "getMessages",
+          "emitPayload": {
+            "token": "{{token}}",
+            "receiverId": 2,
+            "roomId": 1,
+            "page": 1,
+            "limit": 30
+          }
+        },
+        {
+          "name": "readMsg / messageRead (Read Receipt)",
+          "direction": "bidirectional",
+          "emitEvent": "readMsg",
+          "listenEvents": ["readMsg", "messageRead"],
+          "emitPayload": {
+            "token": "{{token}}",
+            "roomId": 1,
+            "receiverId": 2
+          },
+          "responseExample": {
+            "roomId": 1,
+            "readBy": 2,
+            "messageIds": [100, 101],
+            "lastReadMessageId": 101,
+            "readAt": "2026-12-11T03:22:00.000Z",
+            "unreadCount": 0
+          }
+        },
+        {
+          "name": "syncMessages (Reconnect Catch-up)",
+          "direction": "client_to_server_and_ack",
+          "emitEvent": "syncMessages",
+          "listenEvent": "syncMessages",
+          "emitPayload": {
+            "token": "{{token}}",
+            "afterMessageId": 95,
+            "roomId": 1,
+            "limit": 100
+          }
+        }
+      ]
+    },
+    {
+      "name": "04. Chat Lifecycle (Clear, Undo, Hide) & Moderation",
+      "events": [
+        {
+          "name": "clearChat (Per-user Watermark, Undoable)",
+          "direction": "client_to_server_and_ack",
+          "emitEvent": "clearChat",
+          "listenEvent": "clearChat",
+          "emitPayload": {
+            "token": "{{token}}",
+            "roomId": 1,
+            "hideRoom": false
+          },
+          "responseExample": {
+            "code": 200,
+            "message": "Chat cleared successfully",
+            "body": {
+              "roomId": 1,
+              "clearedBeforeMessageId": 101,
+              "canUndo": true
+            }
+          }
+        },
+        {
+          "name": "undoClearChat",
+          "direction": "client_to_server_and_ack",
+          "emitEvent": "undoClearChat",
+          "listenEvent": "undoClearChat",
+          "emitPayload": {
+            "token": "{{token}}",
+            "roomId": 1
+          }
+        },
+        {
+          "name": "hideRoom",
+          "direction": "client_to_server_and_ack",
+          "emitEvent": "hideRoom",
+          "listenEvent": "hideRoom",
+          "emitPayload": {
+            "token": "{{token}}",
+            "roomId": 1
+          }
+        },
+        {
+          "name": "blockUser (Persistent Sync with REST)",
+          "direction": "bidirectional",
+          "emitEvent": "blockUser",
+          "listenEvent": "blockUser",
+          "emitPayload": {
+            "token": "{{token}}",
+            "blockTo": 2,
+            "reason": "Spam"
+          }
+        }
+      ]
+    },
+    {
+      "name": "05. Live Support Chat (User <-> Support Agent)",
+      "events": [
+        {
+          "name": "support:join",
+          "direction": "client_to_server_and_ack",
+          "emitEvent": "support:join",
+          "listenEvent": "support:join",
+          "emitPayload": {
+            "token": "{{token}}"
+          }
+        },
+        {
+          "name": "support:sendMessage",
+          "direction": "bidirectional",
+          "emitEvent": "support:sendMessage",
+          "listenEvents": ["support:sendMessage", "support:newMessage"],
+          "emitPayload": {
+            "token": "{{token}}",
+            "message": "Need help verifying my holiday home permit."
+          }
+        },
+        {
+          "name": "support:getMessages",
+          "direction": "client_to_server_and_ack",
+          "emitEvent": "support:getMessages",
+          "listenEvent": "support:getMessages",
+          "emitPayload": {
+            "token": "{{token}}",
+            "limit": 30
+          }
+        }
+      ]
+    }
+  ]
+}

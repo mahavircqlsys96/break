@@ -23,6 +23,22 @@ const { users,
   propertiesAnimals } = db;
 const { v4: uuidv4 } = require('uuid');
 
+const parseJsonSafe = (val, fallback = null) => {
+  if (!val) return fallback;
+  if (typeof val === 'object') return val;
+  try {
+    return JSON.parse(val);
+  } catch {
+    return fallback;
+  }
+};
+
+const formatReviewPhotos = (req, rawPhotos) => {
+  const arr = parseJsonSafe(rawPhotos, []);
+  if (!Array.isArray(arr)) return [];
+  return arr.map((p) => helper.toImageUrl(req, p)).filter(Boolean);
+};
+
 const formatPropertyAssetUrls = (req, item) => {
   const prop = item && typeof item.toJSON === 'function' ? item.toJSON() : { ...item };
   if (prop.propertyType && prop.propertyType.icon) {
@@ -56,6 +72,28 @@ const formatPropertyAssetUrls = (req, item) => {
       return a;
     });
   }
+  if (Array.isArray(prop.reviews)) {
+    prop.reviews = prop.reviews.map((r) => ({
+      ...r,
+      photos: formatReviewPhotos(req, r.photos),
+      user: r.user ? { ...r.user, image: helper.toImageUrl(req, r.user.image) } : r.user,
+    }));
+  }
+  prop.houseRules = parseJsonSafe(prop.houseRules, {
+    checkInTime: '15:00',
+    checkOutTime: '11:00',
+    smokingAllowed: false,
+    petsAllowed: false,
+    partiesAllowed: false,
+  });
+  prop.bookingSettings = parseJsonSafe(prop.bookingSettings, {
+    instantBook: true,
+    minNights: 1,
+    maxNights: 30,
+    cancellationPolicy: 'Moderate',
+  });
+  // Never leak private door/wifi codes on public listing responses
+  delete prop.checkInInstructions;
   return prop;
 };
 
@@ -480,6 +518,12 @@ module.exports = {
           : 1;
 
       try {
+        const draftRequested = String(req.body.status || '').toLowerCase() === 'draft' ||
+          String(req.body.status || '').toLowerCase() === 'inactive';
+        const resolvedStatus = draftRequested ? 'Inactive' : 'Active';
+        const resolvedReviewStatus =
+          req.body.reviewStatus || (draftRequested ? 'Draft' : 'In_Review');
+
         property = await properties.create(
           {
             hostId: resolvedHostId,
@@ -493,7 +537,23 @@ module.exports = {
             bedroom: Number(req.body.bedroom),
             bathroom: Number(req.body.bathroom),
             guest: Number(req.body.guest),
-            status: "Active",
+            status: resolvedStatus,
+            reviewStatus: resolvedReviewStatus,
+            houseRules: req.body.houseRules
+              ? typeof req.body.houseRules === 'string'
+                ? req.body.houseRules
+                : JSON.stringify(req.body.houseRules)
+              : null,
+            bookingSettings: req.body.bookingSettings
+              ? typeof req.body.bookingSettings === 'string'
+                ? req.body.bookingSettings
+                : JSON.stringify(req.body.bookingSettings)
+              : null,
+            checkInInstructions: req.body.checkInInstructions
+              ? typeof req.body.checkInInstructions === 'string'
+                ? req.body.checkInInstructions
+                : JSON.stringify(req.body.checkInInstructions)
+              : null,
           },
           {
             transaction: t,
@@ -996,9 +1056,10 @@ module.exports = {
           {
             model: reviews,
             as: "reviews",
+            where: { reviewType: "guest_to_property" },
             required: false,
             separate: true,
-            limit: 2,
+            limit: 5,
             order: [["id", "DESC"]],
             include: [
               {
@@ -1068,11 +1129,13 @@ module.exports = {
         await reviews.findAndCountAll({
           where: {
             propertyId: propertyId,
+            reviewType: "guest_to_property",
           },
 
           attributes: [
             "id",
             "propertyId",
+            "bookingId",
             "rating",
             "cleanness",
             "accuracy",
@@ -1081,6 +1144,9 @@ module.exports = {
             "location",
             "value",
             "review",
+            "photos",
+            "hostReply",
+            "hostRepliedAt",
             "createdAt",
           ],
 
@@ -1107,6 +1173,15 @@ module.exports = {
           distinct: true,
         });
 
+      const formattedReviews = reviewsList.map((r) => {
+        const j = r.toJSON();
+        return {
+          ...j,
+          photos: formatReviewPhotos(req, j.photos),
+          user: j.user ? { ...j.user, image: helper.toImageUrl(req, j.user.image) } : j.user,
+        };
+      });
+
       const totalRecords = count;
       const totalPages = Math.ceil(totalRecords / limit);
 
@@ -1114,7 +1189,7 @@ module.exports = {
         res,
         "Property reviews fetched successfully",
         {
-          reviews: reviewsList,
+          reviews: formattedReviews,
 
           pagination: {
             currentPage: page,
@@ -1498,5 +1573,146 @@ module.exports = {
 
       return helper.error(res, error);
     }
-  }
+  },
+
+  /**
+   * Publish or Unpublish a Host Listing
+   */
+  updatePropertyStatus: async (req, res) => {
+    try {
+      const userId = req.auth.id;
+      const propertyId = Number(req.params.propertyId || req.body.propertyId);
+      const rawStatus = req.body.status || req.body.action;
+
+      if (!propertyId) return helper.failed(res, "propertyId is required");
+      if (!rawStatus) return helper.failed(res, "status is required (Active/Inactive or publish/unpublish)");
+
+      const property = await properties.findOne({
+        where: { id: propertyId, deletedAt: null },
+      });
+      if (!property) return helper.failed(res, "Property not found");
+      if (req.auth.role !== "Admin" && Number(property.hostId) !== Number(userId)) {
+        return helper.forbidden(res, "Access denied to this property");
+      }
+
+      const norm = String(rawStatus).trim().toLowerCase();
+      let newStatus;
+      if (["active", "live", "publish", "published", "1", "true"].includes(norm)) {
+        newStatus = "Active";
+      } else if (["inactive", "unpublish", "unpublished", "paused", "0", "false"].includes(norm)) {
+        newStatus = "Inactive";
+      } else {
+        return helper.failed(res, "Invalid status. Allowed: Active, Inactive, publish, unpublish");
+      }
+
+      await property.update({ status: newStatus });
+
+      return helper.success(
+        res,
+        newStatus === "Active" ? "Listing published successfully" : "Listing unpublished successfully",
+        {
+          id: property.id,
+          status: property.status,
+          reviewStatus: property.reviewStatus || "In_Review",
+          rejectionReason: property.rejectionReason || null,
+        }
+      );
+    } catch (error) {
+      console.log("UPDATE PROPERTY STATUS ERROR:", error);
+      return helper.error(res, error);
+    }
+  },
+
+  /**
+   * Update House Rules, Booking Settings, and Check-in Instructions for a Listing
+   */
+  updatePropertySettings: async (req, res) => {
+    try {
+      const userId = req.auth.id;
+      const propertyId = Number(req.params.propertyId || req.body.propertyId);
+      if (!propertyId) return helper.failed(res, "propertyId is required");
+
+      const property = await properties.findOne({
+        where: { id: propertyId, deletedAt: null },
+      });
+      if (!property) return helper.failed(res, "Property not found");
+      if (req.auth.role !== "Admin" && Number(property.hostId) !== Number(userId)) {
+        return helper.forbidden(res, "Access denied to this property");
+      }
+
+      const updateData = {};
+
+      if (req.body.houseRules !== undefined) {
+        const existingRules = parseJsonSafe(property.houseRules, {});
+        const incomingRules =
+          typeof req.body.houseRules === "string"
+            ? parseJsonSafe(req.body.houseRules, { text: req.body.houseRules })
+            : req.body.houseRules;
+        updateData.houseRules = JSON.stringify({ ...existingRules, ...incomingRules });
+      }
+
+      if (req.body.bookingSettings !== undefined) {
+        const existingSettings = parseJsonSafe(property.bookingSettings, {});
+        const incomingSettings =
+          typeof req.body.bookingSettings === "string"
+            ? parseJsonSafe(req.body.bookingSettings, {})
+            : req.body.bookingSettings;
+        updateData.bookingSettings = JSON.stringify({ ...existingSettings, ...incomingSettings });
+      }
+
+      if (
+        req.body.checkInInstructions !== undefined ||
+        req.body.arrivalInstructions !== undefined ||
+        req.body.doorCode !== undefined ||
+        req.body.wifiName !== undefined ||
+        req.body.wifiPassword !== undefined ||
+        req.body.parkingInfo !== undefined ||
+        req.body.houseManual !== undefined
+      ) {
+        const existingGuide = parseJsonSafe(property.checkInInstructions, {});
+        const incomingGuide = req.body.checkInInstructions
+          ? typeof req.body.checkInInstructions === "string"
+            ? parseJsonSafe(req.body.checkInInstructions, { arrivalInstructions: req.body.checkInInstructions })
+            : req.body.checkInInstructions
+          : {};
+        const directFields = {};
+        for (const k of [
+          "arrivalInstructions",
+          "doorCode",
+          "wifiName",
+          "wifiPassword",
+          "parkingInfo",
+          "houseManual",
+          "checkInTime",
+          "checkOutTime",
+        ]) {
+          if (req.body[k] !== undefined) directFields[k] = req.body[k];
+        }
+        updateData.checkInInstructions = JSON.stringify({
+          ...existingGuide,
+          ...incomingGuide,
+          ...directFields,
+        });
+      }
+
+      if (Object.keys(updateData).length === 0) {
+        return helper.failed(res, "No settings fields provided to update");
+      }
+
+      await property.update(updateData);
+
+      return helper.success(res, "Property settings updated successfully", {
+        id: property.id,
+        status: property.status,
+        reviewStatus: property.reviewStatus || "In_Review",
+        rejectionReason: property.rejectionReason || null,
+        houseRules: parseJsonSafe(property.houseRules, {}),
+        bookingSettings: parseJsonSafe(property.bookingSettings, {}),
+        checkInInstructions: parseJsonSafe(property.checkInInstructions, {}),
+      });
+    } catch (error) {
+      console.log("UPDATE PROPERTY SETTINGS ERROR:", error);
+      return helper.error(res, error);
+    }
+  },
 };

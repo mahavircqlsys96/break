@@ -7,7 +7,7 @@
   "variable": [
     {
       "key": "BaseUrl",
-      "value": "https://app.xviv.ae/api",
+      "value": "https://app.xviv.ae/api/v1",
       "type": "string"
     },
     {
@@ -384,6 +384,145 @@
               ],
               "path": [
                 "accountDeleted"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Auth Providers Config",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{BaseUrl}}/auth/providers",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "providers"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Sign in with Google (Token Exchange)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"idToken\": \"{{googleIdToken}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/auth/google",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "google"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Sign in with Apple (Token Exchange)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identityToken\": \"{{appleIdentityToken}}\",\n  \"name\": \"Apple User\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/auth/apple",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "apple"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Sign in with UAE Pass (Code/Token)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"{{uaePassCode}}\",\n  \"redirectUri\": \"break://uaepass\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/auth/uaePass",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "uaePass"
               ]
             }
           }
@@ -849,6 +988,233 @@
               ]
             }
           }
+        },
+        {
+          "name": "Get Wishlist Folders",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{BaseUrl}}/wishlists/folders",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "wishlists",
+                "folders"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Create Empty Wishlist Folder",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Winter Desert Trips\",\n  \"notes\": \"Places to visit in Dec\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/wishlists/folders",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "wishlists",
+                "folders"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Rename / Update Wishlist Folder",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Winter Trips 2026\",\n  \"notes\": \"Updated notes\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/wishlists/folders/1",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "wishlists",
+                "folders",
+                "1"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete Wishlist Folder",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{BaseUrl}}/wishlists/folders/1",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "wishlists",
+                "folders",
+                "1"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Move / Update Wishlist Item by ID",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"folderId\": 2,\n  \"notes\": \"Preferred dates\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/wishlists/1",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "wishlists",
+                "1"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Remove Wishlist by ID",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{BaseUrl}}/removeWishlist/1",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "removeWishlist",
+                "1"
+              ]
+            }
+          }
         }
       ]
     },
@@ -1090,6 +1456,154 @@
               ]
             }
           }
+        },
+        {
+          "name": "Get Booking Check-In Details & Host Contact",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{BaseUrl}}/bookingCheckIn/1",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "bookingCheckIn",
+                "1"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Request Booking Change (Dates / Guests)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"bookingId\": 1,\n  \"checkIn\": \"2027-01-15\",\n  \"checkOut\": \"2027-01-18\",\n  \"adults\": 3,\n  \"children\": 1,\n  \"reason\": \"Extending stay by 1 night\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/requestBookingChange",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "requestBookingChange"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Host Approve/Reject Booking Change",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"changeRequestId\": 1,\n  \"status\": \"Approved\",\n  \"note\": \"Approved!\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/respondBookingChange",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "respondBookingChange"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Booking Change Requests",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{BaseUrl}}/bookingChanges/1",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "bookingChanges",
+                "1"
+              ]
+            }
+          }
         }
       ]
     },
@@ -1119,7 +1633,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"propertyId\": 1,\n  \"bookingId\": 1,\n  \"rating\": 5,\n  \"review\": \"Magnificent farm retreat! The pool was spotless and children loved feeding the horses.\",\n  \"cleanness\": 5,\n  \"accuracy\": 5,\n  \"checkIn\": 5,\n  \"communication\": 5,\n  \"location\": 5,\n  \"value\": 5\n}",
+              "raw": "{\n  \"propertyId\": 1,\n  \"bookingId\": 1,\n  \"rating\": 5,\n  \"review\": \"Magnificent farm retreat! The pool was spotless and children loved feeding the horses.\",\n  \"cleanness\": 5,\n  \"accuracy\": 5,\n  \"checkIn\": 5,\n  \"communication\": 5,\n  \"location\": 5,\n  \"value\": 5,\n  \"photos\": [\n    \"https://images.unsplash.com/photo-1512917774080-9991f1c4c750?w=800&auto=format&fit=crop\"\n  ]\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -1133,6 +1647,123 @@
               ],
               "path": [
                 "giveRating"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Host Reply to Property Review",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reviewId\": 1,\n  \"reply\": \"Thank you for staying with us!\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/host/replyReview",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "host",
+                "replyReview"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Host Review Guest",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"bookingId\": 1,\n  \"rating\": 5,\n  \"review\": \"Wonderful and respectful guest!\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/host/reviewGuest",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "host",
+                "reviewGuest"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Guest Reviews",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{BaseUrl}}/guestReviews/5",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "guestReviews",
+                "5"
               ]
             }
           }
@@ -1291,6 +1922,94 @@
               "path": [
                 "deleteProperty",
                 "1"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Publish / Unpublish Listing",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"Active\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/host/listing/1/status",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "host",
+                "listing",
+                "1",
+                "status"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Update House Rules, Booking Settings & Check-In Guide",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"houseRules\": {\n    \"checkInTime\": \"15:00\",\n    \"checkOutTime\": \"11:00\",\n    \"smokingAllowed\": false,\n    \"petsAllowed\": true,\n    \"partiesAllowed\": false\n  },\n  \"bookingSettings\": {\n    \"instantBook\": true,\n    \"minNights\": 2,\n    \"maxNights\": 14,\n    \"cancellationPolicy\": \"Moderate\"\n  },\n  \"checkInInstructions\": {\n    \"arrivalInstructions\": \"Gate is on the right\",\n    \"doorCode\": \"4829#\",\n    \"wifiName\": \"BreakFarm_5G\",\n    \"wifiPassword\": \"desert2026\",\n    \"parkingInfo\": \"Shaded carport for 3 cars\",\n    \"houseManual\": \"Pool heater switch is near pergola.\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/host/listing/1/settings",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "host",
+                "listing",
+                "1",
+                "settings"
               ]
             }
           }
@@ -1619,8 +2338,13 @@
                   "type": "text"
                 },
                 {
-                  "key": "permitNumber",
+                  "key": "holidayHomePermitNumber",
                   "value": "DET-2026-98124",
+                  "type": "text"
+                },
+                {
+                  "key": "holidayHomePermitExpiry",
+                  "value": "2027-12-31",
                   "type": "text"
                 },
                 {
@@ -1787,6 +2511,251 @@
               ],
               "path": [
                 "acceptRejectRequest"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Host Calendar (Blocks & Overrides)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{BaseUrl}}/host/calendar/1",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "host",
+                "calendar",
+                "1"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Save Host Calendar (Block, Reopen, Price Overrides)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"blockedDates\": [\n    \"2027-02-10\",\n    \"2027-02-11\"\n  ],\n  \"reopenedDates\": [\n    \"2027-02-15\"\n  ],\n  \"priceOverrides\": [\n    {\n      \"date\": \"2027-02-14\",\n      \"price\": 1850,\n      \"note\": \"Weekend premium\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/host/calendar/1",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "host",
+                "calendar",
+                "1"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Host Profile & Real Stats",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{BaseUrl}}/host/profile",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "host",
+                "profile"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Upload Host Profile Photo",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "image",
+                  "value": "",
+                  "type": "file"
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/host/profilePhoto",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "host",
+                "profilePhoto"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Host Documents",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{BaseUrl}}/host/documents",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "host",
+                "documents"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Replace Host Document",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "documentCategory",
+                  "value": "holidayHomePermit",
+                  "type": "text"
+                },
+                {
+                  "key": "holidayHomePermitNumber",
+                  "value": "DET-2026-99999",
+                  "type": "text"
+                },
+                {
+                  "key": "holidayHomePermitExpiry",
+                  "value": "2027-12-31",
+                  "type": "text"
+                },
+                {
+                  "key": "permitDoc",
+                  "value": "",
+                  "type": "file"
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/host/documents/replace",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "host",
+                "documents",
+                "replace"
               ]
             }
           }
@@ -2170,6 +3139,187 @@
               ],
               "path": [
                 "fileUpload"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Mark Single Notification Read",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{BaseUrl}}/notifications/1/read",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "notifications",
+                "1",
+                "read"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete Single Notification",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{BaseUrl}}/notifications/1",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "notifications",
+                "1"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Block / Unblock User",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"blockedUserId\": 2,\n  \"action\": \"block\",\n  \"reason\": \"Spam messages\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/blockUser",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "blockUser"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Blocked Users List",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{BaseUrl}}/blockedUsers",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "blockedUsers"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Report Chat Room or Message",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roomId\": 1,\n  \"messageId\": 10,\n  \"reason\": \"Inappropriate message\",\n  \"description\": \"Abusive content\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/reportChat",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "reportChat"
               ]
             }
           }

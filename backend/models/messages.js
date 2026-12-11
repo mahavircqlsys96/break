@@ -44,9 +44,26 @@ module.exports = function(sequelize, DataTypes) {
       allowNull: true
     },
     messageType: {
-      type: DataTypes.BLOB,
+      type: DataTypes.STRING(30),
       allowNull: false,
       defaultValue: "text"
+    },
+    mediaUrl: {
+      type: DataTypes.STRING(500),
+      allowNull: true
+    },
+    metadata: {
+      type: DataTypes.TEXT,
+      allowNull: true
+    },
+    isRead: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false
+    },
+    readAt: {
+      type: DataTypes.DATE,
+      allowNull: true
     }
   }, {
     sequelize,

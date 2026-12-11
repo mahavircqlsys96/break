@@ -15,6 +15,15 @@ module.exports = function(sequelize, DataTypes) {
         key: 'id'
       }
     },
+    propertyId: {
+      type: DataTypes.BIGINT.UNSIGNED,
+      allowNull: true
+    },
+    roomType: {
+      type: DataTypes.ENUM('direct', 'support'),
+      allowNull: false,
+      defaultValue: 'direct'
+    },
     senderId: {
       type: DataTypes.BIGINT.UNSIGNED,
       allowNull: false,

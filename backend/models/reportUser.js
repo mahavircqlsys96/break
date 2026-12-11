@@ -17,11 +17,23 @@ module.exports = function(sequelize, DataTypes) {
     },
     reportedUserId: {
       type: DataTypes.BIGINT.UNSIGNED,
-      allowNull: false,
+      allowNull: true,
       references: {
         model: 'users',
         key: 'id'
       }
+    },
+    propertyId: {
+      type: DataTypes.BIGINT.UNSIGNED,
+      allowNull: true
+    },
+    roomId: {
+      type: DataTypes.BIGINT.UNSIGNED,
+      allowNull: true
+    },
+    messageId: {
+      type: DataTypes.BIGINT.UNSIGNED,
+      allowNull: true
     },
     reason: {
       type: DataTypes.STRING(500),

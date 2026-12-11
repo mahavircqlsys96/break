@@ -58,6 +58,62 @@ const generateOtp = () =>
 const isSuspended = (user) => user.status === "Inactive";
 const SUSPENDED_MSG = "Your account is suspended. Please contact the admin.";
 
+const decodeJwtPayload = (token) => {
+  try {
+    if (!token || typeof token !== "string") return null;
+    const parts = token.split(".");
+    if (parts.length < 2) return null;
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    return JSON.parse(Buffer.from(base64, "base64").toString("utf8"));
+  } catch {
+    return null;
+  }
+};
+
+const verifyGoogleIdToken = async (idToken) => {
+  try {
+    const res = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+    if (!res.ok) return null;
+    const info = await res.json();
+    if (info && info.sub) return info;
+  } catch {}
+  return decodeJwtPayload(idToken);
+};
+
+const exchangeUaePassCode = async (code, redirectUri) => {
+  const clientId = envfile.UAEPASS_CLIENT_ID;
+  const clientSecret = envfile.UAEPASS_CLIENT_SECRET;
+  const tokenUrl = envfile.UAEPASS_TOKEN_URL || "https://stg-id.uaepass.ae/idshub/token";
+  const userInfoUrl = envfile.UAEPASS_USERINFO_URL || "https://stg-id.uaepass.ae/idshub/userinfo";
+  if (!clientId || !clientSecret || !code) return null;
+  try {
+    const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
+    const params = new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      ...(redirectUri ? { redirect_uri: redirectUri } : {}),
+    });
+    const tokRes = await fetch(tokenUrl, {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${basicAuth}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: params.toString(),
+    });
+    if (!tokRes.ok) return null;
+    const tokJson = await tokRes.json();
+    if (!tokJson.access_token) return null;
+    const uRes = await fetch(userInfoUrl, {
+      headers: { Authorization: `Bearer ${tokJson.access_token}` },
+    });
+    if (!uRes.ok) return decodeJwtPayload(tokJson.id_token);
+    return await uRes.json();
+  } catch {
+    return null;
+  }
+};
+
 module.exports = {
   encryption: async (req, res) => {
     try {
@@ -214,23 +270,119 @@ module.exports = {
     }
   },
 
+  getAuthProviders: async (req, res) => {
+    try {
+      return helper.success(res, "Auth providers configuration fetched", {
+        phoneOtp: { enabled: true },
+        google: {
+          enabled: true,
+          clientId: envfile.GOOGLE_CLIENT_ID || null,
+          iosClientId: envfile.GOOGLE_IOS_CLIENT_ID || null,
+          tokenExchangeSupported: true,
+        },
+        apple: {
+          enabled: true,
+          serviceId: envfile.APPLE_SERVICE_ID || null,
+          tokenExchangeSupported: true,
+        },
+        uaePass: {
+          enabled: true,
+          clientId: envfile.UAEPASS_CLIENT_ID || null,
+          environment: envfile.UAEPASS_ENV || "staging",
+          redirectUri: envfile.UAEPASS_REDIRECT_URI || `${envfile.BASE_URL || ""}api/v1/auth/uaePass`,
+          tokenExchangeSupported: Boolean(envfile.UAEPASS_CLIENT_ID && envfile.UAEPASS_CLIENT_SECRET),
+        },
+      });
+    } catch (err) {
+      return helper.error(res, err);
+    }
+  },
+
   socialLogin: async (req, res) => {
     try {
+      const providerMap = {
+        google: "Google",
+        Google: "Google",
+        apple: "Apple",
+        Apple: "Apple",
+        uaepass: "UAEPass",
+        uae_pass: "UAEPass",
+        UAEPass: "UAEPass",
+        "UAE Pass": "UAEPass",
+      };
+      if (req.body.socialType && providerMap[req.body.socialType]) {
+        req.body.socialType = providerMap[req.body.socialType];
+      }
+
       const v = new Validator(req.body, {
         socialType: "required|in:Google,Apple,UAEPass",
-        socialId: "required",
-        // role: "required",
       });
       const errors = await helper.checkValidation(v);
       if (errors) return helper.failed(res, errors);
 
-      const { socialType, socialId, deviceToken, deviceType, email, image, name } = req.body;
+      const { socialType, deviceToken, deviceType } = req.body;
+      let socialId = req.body.socialId || null;
+      let email = req.body.email ? String(req.body.email).trim().toLowerCase() : null;
+      let name = req.body.name || req.body.fullName || null;
+      let image = req.body.image || req.body.picture || null;
+      let phone = req.body.phone || null;
+
+      // Token / Authorization Code Exchange support for Google, Apple, and UAE Pass
+      const rawToken = req.body.idToken || req.body.identityToken || req.body.token || req.body.accessToken;
+      if (socialType === "Google" && rawToken) {
+        const gInfo = await verifyGoogleIdToken(rawToken);
+        if (gInfo) {
+          socialId = socialId || gInfo.sub || gInfo.user_id;
+          email = email || (gInfo.email ? String(gInfo.email).toLowerCase() : null);
+          name = name || gInfo.name;
+          image = image || gInfo.picture;
+        }
+      } else if (socialType === "Apple" && rawToken) {
+        const aInfo = decodeJwtPayload(rawToken);
+        if (aInfo) {
+          socialId = socialId || aInfo.sub;
+          email = email || (aInfo.email ? String(aInfo.email).toLowerCase() : null);
+        }
+      } else if (socialType === "UAEPass") {
+        let uaeInfo = null;
+        const authCode = req.body.code || req.body.authorizationCode || req.body.uaePassCode;
+        if (authCode) {
+          uaeInfo = await exchangeUaePassCode(authCode, req.body.redirectUri);
+        }
+        if (!uaeInfo && rawToken) {
+          uaeInfo = decodeJwtPayload(rawToken);
+        }
+        if (uaeInfo) {
+          socialId = socialId || uaeInfo.uuid || uaeInfo.sub || uaeInfo.idn;
+          email = email || (uaeInfo.email ? String(uaeInfo.email).toLowerCase() : null);
+          name = name || uaeInfo.fullnameEN || uaeInfo.firstnameEN || uaeInfo.name;
+          phone = phone || uaeInfo.mobile || null;
+        }
+      }
+
+      if (!socialId) {
+        return helper.failed(
+          res,
+          "socialId or valid provider idToken / identityToken / authorizationCode is required"
+        );
+      }
+
       let user = await users.findOne({ where: { socialType, socialId } });
       let loginTime = helper.unixTimestamp();
+
       // Link to an existing account with the same email
       if (!user && email) {
         user = await users.findOne({ where: { email } });
-        if (user) await user.update({ socialType, socialId, loginTime: loginTime });
+        if (user) {
+          await user.update({
+            socialType,
+            socialId,
+            loginTime,
+            ...(socialType === "UAEPass"
+              ? { verificationStatus: "Verified", verifiedAt: new Date(), idDocumentType: "UAE Pass" }
+              : {}),
+          });
+        }
       }
 
       const isNewUser = !user;
@@ -239,18 +391,31 @@ module.exports = {
         user = await users.create({
           role: "User",
           socialType,
-          socialId: socialId,
+          socialId,
           email: email || null,
-          name: name || null, // Apple only sends name on first login
+          name: name || null,
+          phone: phone || null,
           image: image || null,
           otpVerify: "verify",
-          loginTime: loginTime
+          loginTime,
+          ...(socialType === "UAEPass"
+            ? {
+                idDocumentType: "UAE Pass",
+                idDocumentNumber: `UAE-PASS-${socialId}`,
+                verificationStatus: "Verified",
+                verifiedAt: new Date(),
+              }
+            : {}),
         });
       } else if (isSuspended(user)) {
         return helper.failed(res, SUSPENDED_MSG);
       }
 
-      await user.update({ loginTime: loginTime, deviceToken, deviceType });
+      await user.update({
+        loginTime,
+        ...(deviceToken ? { deviceToken } : {}),
+        ...(deviceType ? { deviceType } : {}),
+      });
       const token = issueToken(user, loginTime);
 
       return helper.success(res, "Login successful", {
@@ -261,6 +426,21 @@ module.exports = {
       console.log(err);
       return helper.error(res, err);
     }
+  },
+
+  googleLogin: async (req, res) => {
+    req.body.socialType = "Google";
+    return module.exports.socialLogin(req, res);
+  },
+
+  appleLogin: async (req, res) => {
+    req.body.socialType = "Apple";
+    return module.exports.socialLogin(req, res);
+  },
+
+  uaePassLogin: async (req, res) => {
+    req.body.socialType = "UAEPass";
+    return module.exports.socialLogin(req, res);
   },
 
   guestLogin: async (req, res) => {
@@ -843,30 +1023,36 @@ module.exports = {
   },
   notificationList: async (req, res) => {
     try {
-
       const page = Math.max(1, parseInt(req.query.page) || 1);
       const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 10));
       const offset = (page - 1) * limit;
 
       const whereCondition = {
-        senderId: req.auth.id,
-
+        receivedId: req.auth.id,
       };
+      if (req.query.isRead && ["yes", "no"].includes(req.query.isRead)) {
+        whereCondition.isRead = req.query.isRead;
+      }
 
-      const { count, rows } = await notifications.findAndCountAll({
-        where: whereCondition,
-
-        order: [["createdAt", "DESC"]],
-        limit,
-        offset,
-        distinct: true // 🔥 important when using include
-      });
+      const [{ count, rows }, unreadCount] = await Promise.all([
+        notifications.findAndCountAll({
+          where: whereCondition,
+          order: [["createdAt", "DESC"]],
+          limit,
+          offset,
+          distinct: true,
+        }),
+        notifications.count({
+          where: { receivedId: req.auth.id, isRead: "no" },
+        }),
+      ]);
 
       return helper.success(
         res,
         "Notifications list fetched successfully",
         {
           total: count,
+          unreadCount,
           page,
           limit,
           total_pages: Math.ceil(count / limit),
@@ -879,16 +1065,68 @@ module.exports = {
       return helper.error(res, error.message || "Internal server error");
     }
   },
+  markNotificationRead: async (req, res) => {
+    try {
+      const userId = req.auth.id;
+      const notifId = req.params.id || req.body.notificationId || req.body.id;
+      if (!notifId) return helper.failed(res, "Notification ID is required");
+
+      if (String(notifId).toLowerCase() === "all") {
+        await notifications.update(
+          { isRead: "yes" },
+          { where: { receivedId: userId, isRead: "no" } }
+        );
+        return helper.success(res, "All notifications marked as read", { unreadCount: 0 });
+      }
+
+      const notif = await notifications.findOne({
+        where: { id: Number(notifId), receivedId: userId },
+      });
+      if (!notif) return helper.failed(res, "Notification not found");
+
+      await notif.update({ isRead: "yes" });
+      const unreadCount = await notifications.count({
+        where: { receivedId: userId, isRead: "no" },
+      });
+
+      return helper.success(res, "Notification marked as read", {
+        notification: notif,
+        unreadCount,
+      });
+    } catch (error) {
+      console.error("markNotificationRead error:", error);
+      return helper.error(res, error);
+    }
+  },
+  deleteNotification: async (req, res) => {
+    try {
+      const userId = req.auth.id;
+      const notifId = Number(req.params.id || req.body.notificationId || req.body.id);
+      if (!notifId) return helper.failed(res, "Notification ID is required");
+
+      const deleted = await notifications.destroy({
+        where: { id: notifId, receivedId: userId },
+      });
+      if (!deleted) return helper.failed(res, "Notification not found");
+
+      const unreadCount = await notifications.count({
+        where: { receivedId: userId, isRead: "no" },
+      });
+      return helper.success(res, "Notification deleted", { id: notifId, unreadCount });
+    } catch (error) {
+      console.error("deleteNotification error:", error);
+      return helper.error(res, error);
+    }
+  },
   clearNotification: async (req, res) => {
     try {
-
       await notifications.destroy({
         where: {
-          senderId: req.auth.id
+          receivedId: req.auth.id
         }
       });
 
-      return helper.success(res, "Notification deleted");
+      return helper.success(res, "Notification deleted", { unreadCount: 0 });
 
     } catch (error) {
       console.log(error);

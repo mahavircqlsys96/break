@@ -20,6 +20,11 @@ var _propertiesAnimals = require("./propertiesAnimals");
 var _hostResources = require("./hostResources");
 var _faqs = require("./faqs");
 var _promoCodes = require("./promoCodes");
+var _propertyCalendar = require("./propertyCalendar");
+var _bookingChangeRequests = require("./bookingChangeRequests");
+var _wishlistFolders = require("./wishlistFolders");
+var _blockedUsers = require("./blockedUsers");
+var _clearedChats = require("./clearedChats");
 
 
 function initModels(sequelize) {
@@ -44,6 +49,11 @@ function initModels(sequelize) {
   var hostResources = _hostResources(sequelize, DataTypes);
   var faqs = _faqs(sequelize, DataTypes);
   var promoCodes = _promoCodes(sequelize, DataTypes);
+  var propertyCalendar = _propertyCalendar(sequelize, DataTypes);
+  var bookingChangeRequests = _bookingChangeRequests(sequelize, DataTypes);
+  var wishlistFolders = _wishlistFolders(sequelize, DataTypes);
+  var blockedUsers = _blockedUsers(sequelize, DataTypes);
+  var clearedChats = _clearedChats(sequelize, DataTypes);
 
   // model: propertyTypes,
   //         as: "propertyType",
@@ -99,6 +109,14 @@ function initModels(sequelize) {
   users.hasMany(reviews, { as: "user_reviews", foreignKey: "userId" });
   wishlists.belongsTo(users, { as: "user", foreignKey: "userId" });
   users.hasMany(wishlists, { as: "wishlists", foreignKey: "userId" });
+  wishlists.belongsTo(wishlistFolders, { as: "folder", foreignKey: "folderId" });
+  wishlistFolders.hasMany(wishlists, { as: "items", foreignKey: "folderId" });
+  wishlistFolders.belongsTo(users, { as: "user", foreignKey: "userId" });
+  propertyCalendar.belongsTo(properties, { as: "property", foreignKey: "propertyId" });
+  properties.hasMany(propertyCalendar, { as: "calendarOverrides", foreignKey: "propertyId" });
+  bookingChangeRequests.belongsTo(bookings, { as: "booking", foreignKey: "bookingId" });
+  bookings.hasMany(bookingChangeRequests, { as: "changeRequests", foreignKey: "bookingId" });
+  chatRoom.belongsTo(properties, { as: "property", foreignKey: "propertyId" });
 
 
 
@@ -127,7 +145,12 @@ function initModels(sequelize) {
     propertiesAnimals,
     hostResources,
     faqs,
-    promoCodes
+    promoCodes,
+    propertyCalendar,
+    bookingChangeRequests,
+    wishlistFolders,
+    blockedUsers,
+    clearedChats
   };
 }
 module.exports = initModels;

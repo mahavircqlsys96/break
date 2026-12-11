@@ -1,399 +1,503 @@
-const { Op } = require("sequelize");
-const Sequelize = require("sequelize");
-const { users, chatRoom, messages, bookings, reportUser } = require("../models");
-const helper = require("../helpers/helper");
-const middleware = require("../middleware/authMiddleware");
+const { Op } = require('sequelize');
+const {
+  users,
+  chatRoom,
+  messages,
+  bookings,
+  properties,
+  blockedUsers,
+  clearedChats,
+  contactUs,
+} = require('../models');
+const helper = require('../helpers/helper');
+const middleware = require('../middleware/authMiddleware');
+
+const parseJsonSafe = (val, fallback = null) => {
+  if (!val) return fallback;
+  if (typeof val === 'object') return val;
+  try {
+    return JSON.parse(val);
+  } catch {
+    return fallback;
+  }
+};
+
+const normalizeMessageType = (val) => {
+  if (!val) return 'text';
+  if (Buffer.isBuffer(val)) return val.toString('utf8');
+  return String(val);
+};
+
+const formatMessage = (m, currentUserId) => {
+  const item = typeof m.toJSON === 'function' ? m.toJSON() : { ...m };
+  return {
+    id: item.id,
+    messageId: item.id,
+    roomId: item.roomId,
+    bookingId: item.bookingId || null,
+    senderId: item.senderId,
+    receiverId: item.receiverId,
+    message: item.message,
+    messageType: normalizeMessageType(item.messageType),
+    mediaUrl: item.mediaUrl || null,
+    metadata: parseJsonSafe(item.metadata, null),
+    isRead: Boolean(item.isRead),
+    readAt: item.readAt || null,
+    createdAt: item.createdAt,
+    isMine: Number(item.senderId) === Number(currentUserId),
+  };
+};
+
+async function authenticateSocket(socket, eventName, data) {
+  if (!data || !data.token) {
+    socket.emit(eventName, { code: 400, message: 'Token is required', body: {} });
+    return null;
+  }
+  const check = await middleware.authenticateToken(data.token);
+  if (!check.success || !check.user) {
+    socket.emit(eventName, { code: 401, message: 'Session Expired', body: {} });
+    return null;
+  }
+  return check.user;
+}
+
+async function findOrCreateDirectRoom({ senderId, receiverId, propertyId = null, bookingId = null }) {
+  let room = await chatRoom.findOne({
+    where: {
+      roomType: 'direct',
+      [Op.or]: [
+        { senderId, receiverId },
+        { senderId: receiverId, receiverId: senderId },
+      ],
+    },
+  });
+
+  if (!room) {
+    room = await chatRoom.create({
+      senderId,
+      receiverId,
+      propertyId: propertyId || null,
+      bookingId: bookingId || null,
+      roomType: 'direct',
+    });
+  } else if ((bookingId && !room.bookingId) || (propertyId && !room.propertyId)) {
+    await room.update({
+      ...(bookingId && !room.bookingId ? { bookingId } : {}),
+      ...(propertyId && !room.propertyId ? { propertyId } : {}),
+    });
+  }
+  return room;
+}
 
 module.exports = function (io) {
-  io.on("connection", function (socket) {
+  io.on('connection', function (socket) {
     console.log(`[Socket] New connection: ${socket.id}`);
 
     /**
-     * 1. Connect & Register User Socket
-     * Client emits: 'connectUser', { token: '<jwt_token>' }
+     * 1. connectUser: Authenticate, store socketId, join personal room & notify presence.
      */
-    socket.on("connectUser", async (data) => {
+    socket.on('connectUser', async (data) => {
       try {
-        if (!data || !data.token) {
-          return socket.emit("connectUser", {
-            code: 400,
-            message: "Token is required",
-            body: {},
-          });
-        }
+        const user = await authenticateSocket(socket, 'connectUser', data);
+        if (!user) return;
 
-        const isValidToken = await middleware.authenticateToken(data.token);
+        const userId = user.id;
+        socket.userId = userId;
 
-        if (!isValidToken.success || !isValidToken.user) {
-          return socket.emit("connectUser", {
-            code: 401,
-            message: "Session Expired",
-            body: {},
-          });
-        }
-
-        const userId = isValidToken.user.id;
-        const socketId = socket.id;
-
-        await users.update(
-          { socketId },
-          { where: { id: userId } }
-        );
-
+        await users.update({ socketId: socket.id }, { where: { id: userId } });
         socket.join(`user_${userId}`);
 
-        console.log(`[Socket] User ${userId} connected with socketId: ${socketId}`);
+        // Rejoin all rooms the user belongs to for room broadcasts (typing, receipts, etc.)
+        const userRooms = await chatRoom.findAll({
+          where: { [Op.or]: [{ senderId: userId }, { receiverId: userId }] },
+          attributes: ['id'],
+          raw: true,
+        });
+        for (const r of userRooms) {
+          socket.join(`room_${r.id}`);
+        }
 
-        socket.emit("connectUser", {
+        const totalUnread = await messages.count({
+          where: { receiverId: userId, isRead: false },
+        });
+
+        io.emit('userPresence', {
+          userId,
+          isOnline: true,
+          lastSeenAt: new Date().toISOString(),
+        });
+
+        socket.emit('connectUser', {
           code: 200,
-          message: "User connected successfully",
+          message: 'User connected successfully',
           body: {
             userId,
-            socketId,
+            socketId: socket.id,
+            totalUnread,
           },
         });
       } catch (error) {
-        console.error("[Socket] connectUser error:", error);
-        socket.emit("connectUser", {
-          code: 500,
-          message: "Internal Server Error",
-          body: {},
-        });
+        console.error('[Socket] connectUser error:', error);
+        socket.emit('connectUser', { code: 500, message: 'Internal Server Error', body: {} });
       }
     });
 
     /**
-     * 2. Handle Disconnection
+     * 2. disconnect: Clear socketId & broadcast offline status.
      */
-    socket.on("disconnect", async (reason) => {
+    socket.on('disconnect', async (reason) => {
       try {
         const socketId = socket.id;
-        await users.update(
-          { socketId: null },
-          { where: { socketId } }
-        );
+        const user = await users.findOne({ where: { socketId }, attributes: ['id'], raw: true });
+        await users.update({ socketId: null }, { where: { socketId } });
+
+        if (user) {
+          io.emit('userPresence', {
+            userId: user.id,
+            isOnline: false,
+            lastSeenAt: new Date().toISOString(),
+          });
+        }
         console.log(`[Socket] Disconnected socketId: ${socketId}, reason: ${reason}`);
       } catch (error) {
-        console.error("[Socket] disconnect error:", error);
+        console.error('[Socket] disconnect error:', error);
       }
     });
 
     /**
-     * 3. Send Message
-     * Client emits: 'sendMessage', {
-     *   token: '<jwt_token>',
-     *   receiverId: 5,
-     *   message: 'Hello, I have a question about check-in',
-     *   messageType: 'text', // 'text', 'image', 'audio', etc.
-     *   bookingId: 10 // optional
-     * }
+     * 3. initChat / joinRoom: Start or open a conversation before a booking exists.
+     * Payload: { token, receiverId, propertyId?, bookingId? }
      */
-    socket.on("sendMessage", async (getData) => {
+    const handleInitChat = async (eventName, data) => {
       try {
-        if (!getData || !getData.token) {
-          return socket.emit("sendMessage", {
-            code: 400,
-            message: "Token is required",
-            body: {},
-          });
-        }
+        const user = await authenticateSocket(socket, eventName, data);
+        if (!user) return;
 
-        const isValidToken = await middleware.authenticateToken(getData.token);
-
-        if (!isValidToken.success || !isValidToken.user) {
-          return socket.emit("sendMessage", {
-            code: 401,
-            message: "Session Expired",
-            body: {},
-          });
-        }
-
-        const senderId = isValidToken.user.id;
-        const receiverId = parseInt(getData.receiverId);
-        const bookingId = getData.bookingId ? parseInt(getData.bookingId) : null;
-        const textMessage = getData.message ? String(getData.message).trim() : "";
-        const messageType = getData.messageType || "text";
+        const senderId = user.id;
+        const receiverId = Number(data.receiverId);
+        const propertyId = data.propertyId ? Number(data.propertyId) : null;
+        const bookingId = data.bookingId ? Number(data.bookingId) : null;
 
         if (!receiverId) {
-          return socket.emit("sendMessage", {
-            code: 400,
-            message: "receiverId is required",
-            body: {},
-          });
+          return socket.emit(eventName, { code: 400, message: 'receiverId is required', body: {} });
         }
 
-        if (!textMessage) {
-          return socket.emit("sendMessage", {
-            code: 400,
-            message: "Message content cannot be empty",
-            body: {},
-          });
-        }
+        const room = await findOrCreateDirectRoom({ senderId, receiverId, propertyId, bookingId });
+        socket.join(`room_${room.id}`);
 
-        // Check or find existing chat room
-        let room = await chatRoom.findOne({
-          where: {
-            [Op.or]: [
-              { senderId: senderId, receiverId: receiverId },
-              { senderId: receiverId, receiverId: senderId },
-            ],
-            ...(bookingId ? { bookingId } : {}),
-          },
+        const otherUser = await users.findByPk(receiverId, {
+          attributes: ['id', 'name', 'image', 'role', 'socketId', 'updatedAt'],
+          raw: true,
         });
 
-        if (!room) {
-          room = await chatRoom.create({
-            senderId,
-            receiverId,
-            bookingId,
+        const [blockByMe, blockByOther] = await Promise.all([
+          blockedUsers.findOne({ where: { blockerId: senderId, blockedUserId: receiverId } }),
+          blockedUsers.findOne({ where: { blockerId: receiverId, blockedUserId: senderId } }),
+        ]);
+
+        socket.emit(eventName, {
+          code: 200,
+          message: 'Chat room ready',
+          body: {
+            roomId: room.id,
+            propertyId: room.propertyId,
+            bookingId: room.bookingId,
+            roomType: room.roomType,
+            otherUser: otherUser
+              ? {
+                  id: otherUser.id,
+                  name: otherUser.name,
+                  image: otherUser.image,
+                  role: otherUser.role,
+                  isOnline: Boolean(otherUser.socketId),
+                  lastSeenAt: otherUser.updatedAt,
+                }
+              : null,
+            blockByMe: Boolean(blockByMe),
+            blockByOther: Boolean(blockByOther),
+          },
+        });
+      } catch (error) {
+        console.error(`[Socket] ${eventName} error:`, error);
+        socket.emit(eventName, { code: 500, message: 'Failed to initialize chat', body: {} });
+      }
+    };
+
+    socket.on('initChat', (data) => handleInitChat('initChat', data));
+    socket.on('joinRoom', (data) => handleInitChat('joinRoom', data));
+
+    /**
+     * 4. sendMessage: Supports text, photo ('image'), check-in guide ('checkin_guide'), pre-booking chats,
+     * persistent blocking, unread count calculation, and real-time delivery + alerts.
+     */
+    socket.on('sendMessage', async (getData) => {
+      try {
+        const senderAuth = await authenticateSocket(socket, 'sendMessage', getData);
+        if (!senderAuth) return;
+
+        const senderId = senderAuth.id;
+        const receiverId = Number(getData.receiverId);
+        const bookingId = getData.bookingId ? Number(getData.bookingId) : null;
+        const propertyId = getData.propertyId ? Number(getData.propertyId) : null;
+        const messageType = getData.messageType || 'text';
+        const mediaUrl = getData.mediaUrl || null;
+        const metadata = getData.metadata
+          ? typeof getData.metadata === 'string'
+            ? getData.metadata
+            : JSON.stringify(getData.metadata)
+          : null;
+        const textMessage = getData.message ? String(getData.message).trim() : '';
+
+        if (!receiverId) {
+          return socket.emit('sendMessage', { code: 400, message: 'receiverId is required', body: {} });
+        }
+        if (!textMessage && !mediaUrl && !metadata) {
+          return socket.emit('sendMessage', { code: 400, message: 'Message content cannot be empty', body: {} });
+        }
+
+        // Enforce persistent block check
+        const [blockedByMe, blockedByOther] = await Promise.all([
+          blockedUsers.findOne({ where: { blockerId: senderId, blockedUserId: receiverId } }),
+          blockedUsers.findOne({ where: { blockerId: receiverId, blockedUserId: senderId } }),
+        ]);
+        if (blockedByMe || blockedByOther) {
+          return socket.emit('sendMessage', {
+            code: 403,
+            message: blockedByMe ? 'Unblock user to send a message' : 'You cannot send messages to this user',
+            body: {},
           });
         }
 
-        // Create new message
+        const room = await findOrCreateDirectRoom({ senderId, receiverId, propertyId, bookingId });
+        socket.join(`room_${room.id}`);
+
         const createdMsg = await messages.create({
           senderId,
           receiverId,
           roomId: room.id,
-          bookingId,
-          message: textMessage,
+          bookingId: room.bookingId || bookingId,
+          message: textMessage || (messageType === 'image' ? 'Sent a photo' : 'Shared check-in guide'),
           messageType,
+          mediaUrl,
+          metadata,
+          isRead: false,
         });
 
-        // Update last message in chatRoom
         await chatRoom.update(
-          { lastMsgId: createdMsg.id },
+          { lastMsgId: createdMsg.id, updatedAt: new Date() },
           { where: { id: room.id } }
         );
 
-        // Fetch sender & receiver profile details
-        const sender = await users.findByPk(senderId, {
-          attributes: ["id", "name", "image", "role"],
-          raw: true,
-        });
+        // Unhide room for both participants on new activity
+        await clearedChats.update(
+          { isHidden: false },
+          { where: { roomId: room.id } }
+        );
 
-        const receiver = await users.findByPk(receiverId, {
-          attributes: ["id", "name", "image", "role", "socketId", "deviceToken", "isNotification"],
-          raw: true,
-        });
+        const [sender, receiver, roomUnreadForReceiver, totalUnreadForReceiver] = await Promise.all([
+          users.findByPk(senderId, { attributes: ['id', 'name', 'image', 'role'], raw: true }),
+          users.findByPk(receiverId, {
+            attributes: ['id', 'name', 'image', 'role', 'socketId', 'deviceToken', 'isNotification'],
+            raw: true,
+          }),
+          messages.count({ where: { roomId: room.id, receiverId, isRead: false } }),
+          messages.count({ where: { receiverId, isRead: false } }),
+        ]);
 
-        const responsePayload = {
-          code: 200,
-          message: "Message sent successfully",
-          body: {
-            id: createdMsg.id,
-            roomId: room.id,
-            bookingId,
-            senderId,
-            receiverId,
-            message: textMessage,
-            messageType,
-            createdAt: createdMsg.createdAt,
-            sender: {
-              id: sender?.id || senderId,
-              name: sender?.name || "User",
-              image: sender?.image || null,
-              role: sender?.role || "User",
-            },
-            receiver: {
-              id: receiver?.id || receiverId,
-              name: receiver?.name || "User",
-              image: receiver?.image || null,
-              role: receiver?.role || "User",
-            },
+        const payloadBody = {
+          ...formatMessage(createdMsg, senderId),
+          propertyId: room.propertyId || propertyId || null,
+          unreadCount: roomUnreadForReceiver,
+          totalUnreadCount: totalUnreadForReceiver,
+          sender: {
+            id: sender?.id || senderId,
+            name: sender?.name || 'User',
+            image: sender?.image || null,
+            role: sender?.role || 'User',
+          },
+          receiver: {
+            id: receiver?.id || receiverId,
+            name: receiver?.name || 'User',
+            image: receiver?.image || null,
+            role: receiver?.role || 'User',
           },
         };
 
-        // Emit back to sender
-        socket.emit("sendMessage", responsePayload);
+        // Sender acknowledgement
+        socket.emit('sendMessage', {
+          code: 200,
+          message: 'Message sent successfully',
+          body: payloadBody,
+        });
 
-        // Emit to receiver if online via socket
+        // Receiver incoming payload
+        const receiverPayload = {
+          code: 200,
+          message: 'New message received',
+          body: { ...payloadBody, isMine: false },
+        };
+
         if (receiver && receiver.socketId) {
-          io.to(receiver.socketId).emit("sendMessage", responsePayload);
-          io.to(receiver.socketId).emit("message_alert", responsePayload);
+          io.to(receiver.socketId).emit('sendMessage', receiverPayload);
+          io.to(receiver.socketId).emit('newMessage', receiverPayload);
+          io.to(receiver.socketId).emit('message_alert', receiverPayload);
         } else {
-          // Alternatively emit to receiver user room
-          io.to(`user_${receiverId}`).emit("sendMessage", responsePayload);
-          io.to(`user_${receiverId}`).emit("message_alert", responsePayload);
+          io.to(`user_${receiverId}`).emit('sendMessage', receiverPayload);
+          io.to(`user_${receiverId}`).emit('newMessage', receiverPayload);
+          io.to(`user_${receiverId}`).emit('message_alert', receiverPayload);
         }
 
-        // Push notification if receiver is not actively focused or notifications enabled
-        if (receiver && receiver.deviceToken && receiver.isNotification !== "Off") {
+        if (receiver && receiver.deviceToken && receiver.isNotification !== 'Off') {
           try {
             helper.sendPushNotification({
               token: receiver.deviceToken,
-              title: `New message from ${sender?.name || "Break User"}`,
-              body: textMessage,
-              type: "chat_message",
+              title: `New message from ${sender?.name || 'Break User'}`,
+              body: textMessage || 'Sent an attachment',
+              type: 'chat_message',
               sender_id: senderId,
-              sender_name: sender?.name || "",
-              sender_image: sender?.image || "",
-              request_id: bookingId || null,
+              sender_name: sender?.name || '',
+              sender_image: sender?.image || '',
+              request_id: room.bookingId || bookingId || null,
             });
           } catch (notifErr) {
-            console.error("[Socket] Push notification error:", notifErr);
+            console.error('[Socket] Push error:', notifErr.message);
           }
         }
       } catch (error) {
-        console.error("[Socket] sendMessage error:", error);
-        socket.emit("sendMessage", {
-          code: 500,
-          message: "Failed to send message",
-          body: {},
-        });
+        console.error('[Socket] sendMessage error:', error);
+        socket.emit('sendMessage', { code: 500, message: 'Failed to send message', body: {} });
       }
     });
 
     /**
-     * 4. Get Inbox (Chat list)
-     * Client emits: 'inbox', {
-     *   token: '<jwt_token>',
-     *   page: 1,
-     *   limit: 20
-     * }
+     * 5. inbox: Persistent conversations list with real unread counts & clear/hide support.
      */
-    socket.on("inbox", async (getData) => {
+    socket.on('inbox', async (getData) => {
       try {
-        if (!getData || !getData.token) {
-          return socket.emit("inbox", {
-            code: 400,
-            message: "Token is required",
-            body: [],
-          });
-        }
+        const user = await authenticateSocket(socket, 'inbox', getData);
+        if (!user) return;
 
-        const isValidToken = await middleware.authenticateToken(getData.token);
-
-        if (!isValidToken.success || !isValidToken.user) {
-          return socket.emit("inbox", {
-            code: 401,
-            message: "Session Expired",
-            body: [],
-          });
-        }
-
-        const userId = isValidToken.user.id;
+        const userId = user.id;
         const page = parseInt(getData.page) || 1;
         const limit = parseInt(getData.limit) || 20;
         const offset = (page - 1) * limit;
 
+        const clearedList = await clearedChats.findAll({
+          where: { userId },
+          raw: true,
+        });
+        const clearedMap = new Map(clearedList.map((c) => [c.roomId, c]));
+        const hiddenRoomIds = clearedList.filter((c) => c.isHidden).map((c) => c.roomId);
+
+        const whereRoom = {
+          [Op.or]: [{ senderId: userId }, { receiverId: userId }],
+          ...(hiddenRoomIds.length > 0 ? { id: { [Op.notIn]: hiddenRoomIds } } : {}),
+        };
+
         const { count, rows } = await chatRoom.findAndCountAll({
-          where: {
-            [Op.or]: [{ senderId: userId }, { receiverId: userId }],
-          },
+          where: whereRoom,
           include: [
             {
               model: messages,
-              as: "lastMsg",
-              attributes: ["id", "message", "messageType", "createdAt", "senderId"],
+              as: 'lastMsg',
+              attributes: ['id', 'message', 'messageType', 'mediaUrl', 'createdAt', 'senderId', 'isRead'],
               required: false,
             },
             {
               model: bookings,
-              as: "booking",
-              attributes: ["id", "propertyId", "status", "amount"],
+              as: 'booking',
+              attributes: ['id', 'propertyId', 'status', 'amount', 'bookingNumber'],
+              required: false,
+            },
+            {
+              model: properties,
+              as: 'property',
+              paranoid: false,
+              attributes: ['id', 'basicInfo', 'location'],
               required: false,
             },
           ],
-          order: [["updatedAt", "DESC"]],
+          order: [['updatedAt', 'DESC']],
           limit,
           offset,
         });
 
-        // Collect other user IDs
-        const otherUserIds = rows.map((r) =>
-          r.senderId === userId ? r.receiverId : r.senderId
-        );
+        const otherUserIds = rows.map((r) => (r.senderId === userId ? r.receiverId : r.senderId));
+        const otherUsers = otherUserIds.length
+          ? await users.findAll({
+              where: { id: otherUserIds },
+              attributes: ['id', 'name', 'image', 'role', 'socketId', 'updatedAt'],
+              raw: true,
+            })
+          : [];
+        const userMap = new Map(otherUsers.map((u) => [u.id, u]));
 
-        const otherUsers = await users.findAll({
-          where: { id: otherUserIds },
-          attributes: ["id", "name", "image", "role", "socketId"],
-        });
-
-        const userMap = new Map(otherUsers.map((u) => [u.id, u.toJSON()]));
+        // Count real unread per room
+        const roomIds = rows.map((r) => r.id);
+        const unreadRows = roomIds.length
+          ? await messages.findAll({
+              where: { roomId: roomIds, receiverId: userId, isRead: false },
+              attributes: ['roomId', [messages.sequelize.fn('COUNT', messages.sequelize.col('id')), 'cnt']],
+              group: ['roomId'],
+              raw: true,
+            })
+          : [];
+        const unreadMap = new Map(unreadRows.map((u) => [Number(u.roomId), Number(u.cnt)]));
 
         const formatted = rows.map((r) => {
           const item = r.toJSON();
           const otherId = item.senderId === userId ? item.receiverId : item.senderId;
-          const participant = userMap.get(otherId) || {
-            id: otherId,
-            name: "User",
-            image: null,
-            role: "User",
-            isOnline: false,
-          };
+          const participant = userMap.get(otherId) || { id: otherId, name: 'User' };
+          const clearInfo = clearedMap.get(item.id);
+          const msgCleared =
+            clearInfo && item.lastMsg && Number(item.lastMsg.id) <= Number(clearInfo.clearedBeforeMessageId);
 
           return {
             roomId: item.id,
+            roomType: item.roomType || 'direct',
             bookingId: item.bookingId,
+            propertyId: item.propertyId || item.booking?.propertyId || null,
+            property: item.property || null,
             booking: item.booking || null,
             otherUser: {
               id: participant.id,
               name: participant.name,
-              image: participant.image,
-              role: participant.role,
+              image: participant.image || null,
+              role: participant.role || 'User',
               isOnline: Boolean(participant.socketId),
+              lastSeenAt: participant.updatedAt || null,
             },
-            lastMessage: item.lastMsg ? item.lastMsg.message : "",
-            lastMessageType: item.lastMsg ? item.lastMsg.messageType : "text",
+            lastMessage: msgCleared ? '' : item.lastMsg ? item.lastMsg.message : '',
+            lastMessageId: msgCleared ? null : item.lastMsg ? item.lastMsg.id : null,
+            lastMessageType: item.lastMsg ? normalizeMessageType(item.lastMsg.messageType) : 'text',
             lastMessageTime: item.lastMsg ? item.lastMsg.createdAt : item.updatedAt,
-            unreadCount: 0,
+            unreadCount: unreadMap.get(Number(item.id)) || 0,
           };
         });
 
-        socket.emit("inbox", {
+        socket.emit('inbox', {
           code: 200,
-          message: "Inbox retrieved successfully",
-          pagination: {
-            total: count,
-            page,
-            limit,
-            totalPages: Math.ceil(count / limit),
-          },
+          message: 'Inbox retrieved successfully',
+          pagination: { total: count, page, limit, totalPages: Math.ceil(count / limit) },
           body: formatted,
         });
       } catch (error) {
-        console.error("[Socket] inbox error:", error);
-        socket.emit("inbox", {
-          code: 500,
-          message: "Failed to fetch inbox",
-          body: [],
-        });
+        console.error('[Socket] inbox error:', error);
+        socket.emit('inbox', { code: 500, message: 'Failed to fetch inbox', body: [] });
       }
     });
 
     /**
-     * 5. Get Messages for a Conversation
-     * Client emits: 'getMessages', {
-     *   token: '<jwt_token>',
-     *   receiverId: 5,
-     *   roomId: 12, // optional if receiverId is given
-     *   page: 1,
-     *   limit: 30
-     * }
+     * 6. getMessages: Respects per-user clearedBeforeMessageId, includes read status & block flags.
      */
-    socket.on("getMessages", async (getData) => {
+    socket.on('getMessages', async (getData) => {
       try {
-        if (!getData || !getData.token) {
-          return socket.emit("getMessages", {
-            code: 400,
-            message: "Token is required",
-            body: [],
-          });
-        }
+        const user = await authenticateSocket(socket, 'getMessages', getData);
+        if (!user) return;
 
-        const isValidToken = await middleware.authenticateToken(getData.token);
-
-        if (!isValidToken.success || !isValidToken.user) {
-          return socket.emit("getMessages", {
-            code: 401,
-            message: "Session Expired",
-            body: [],
-          });
-        }
-
-        const senderId = isValidToken.user.id;
-        const receiverId = getData.receiverId ? parseInt(getData.receiverId) : null;
-        let roomId = getData.roomId ? parseInt(getData.roomId) : null;
+        const senderId = user.id;
+        const receiverId = getData.receiverId ? Number(getData.receiverId) : null;
+        let roomId = getData.roomId ? Number(getData.roomId) : null;
         const page = parseInt(getData.page) || 1;
         const limit = parseInt(getData.limit) || 30;
         const offset = (page - 1) * limit;
@@ -401,16 +505,17 @@ module.exports = function (io) {
         if (!roomId && receiverId) {
           const room = await chatRoom.findOne({
             where: {
+              roomType: 'direct',
               [Op.or]: [
-                { senderId: senderId, receiverId: receiverId },
+                { senderId, receiverId },
                 { senderId: receiverId, receiverId: senderId },
               ],
             },
           });
-          if (room) {
-            roomId = room.id;
-          }
+          if (room) roomId = room.id;
         }
+
+        if (roomId) socket.join(`room_${roomId}`);
 
         let whereCondition;
         if (roomId) {
@@ -418,54 +523,63 @@ module.exports = function (io) {
         } else if (receiverId) {
           whereCondition = {
             [Op.or]: [
-              { senderId: senderId, receiverId: receiverId },
+              { senderId, receiverId },
               { senderId: receiverId, receiverId: senderId },
             ],
           };
         } else {
-          return socket.emit("getMessages", {
+          return socket.emit('getMessages', {
             code: 400,
-            message: "Either receiverId or roomId is required",
+            message: 'Either receiverId or roomId is required',
             body: [],
           });
         }
 
+        if (roomId) {
+          const cleared = await clearedChats.findOne({
+            where: { roomId, userId: senderId },
+            raw: true,
+          });
+          if (cleared && Number(cleared.clearedBeforeMessageId) > 0) {
+            whereCondition.id = { [Op.gt]: Number(cleared.clearedBeforeMessageId) };
+          }
+        }
+
         const { count, rows } = await messages.findAndCountAll({
           where: whereCondition,
-          order: [["createdAt", "DESC"]],
+          order: [['id', 'DESC']],
           limit,
           offset,
         });
 
-        // Other participant info
         let otherUser = null;
+        let blockByMe = 0;
+        let blockByOther = 0;
+
         if (receiverId) {
           otherUser = await users.findByPk(receiverId, {
-            attributes: ["id", "name", "image", "role", "socketId"],
+            attributes: ['id', 'name', 'image', 'role', 'socketId', 'updatedAt'],
             raw: true,
           });
+          const [bMe, bOther] = await Promise.all([
+            blockedUsers.findOne({ where: { blockerId: senderId, blockedUserId: receiverId } }),
+            blockedUsers.findOne({ where: { blockerId: receiverId, blockedUserId: senderId } }),
+          ]);
+          blockByMe = bMe ? 1 : 0;
+          blockByOther = bOther ? 1 : 0;
         }
 
-        const formatted = rows.map((m) => ({
-          id: m.id,
-          roomId: m.roomId,
-          bookingId: m.bookingId,
-          senderId: m.senderId,
-          receiverId: m.receiverId,
-          message: m.message,
-          messageType: m.messageType || "text",
-          createdAt: m.createdAt,
-          isMine: m.senderId === senderId,
-        }));
-
-        socket.emit("getMessages", {
+        socket.emit('getMessages', {
           code: 200,
-          message: "Messages retrieved successfully",
+          message: 'Messages retrieved successfully',
+          roomId,
           pagination: {
             total: count,
             page,
             limit,
             totalPages: Math.ceil(count / limit),
+            blockByMe,
+            blockByOther,
           },
           otherUser: otherUser
             ? {
@@ -474,64 +588,454 @@ module.exports = function (io) {
                 image: otherUser.image,
                 role: otherUser.role,
                 isOnline: Boolean(otherUser.socketId),
+                lastSeenAt: otherUser.updatedAt,
               }
             : null,
-          body: formatted,
+          body: rows.map((m) => formatMessage(m, senderId)),
         });
       } catch (error) {
-        console.error("[Socket] getMessages error:", error);
-        socket.emit("getMessages", {
-          code: 500,
-          message: "Failed to fetch messages",
-          body: [],
-        });
+        console.error('[Socket] getMessages error:', error);
+        socket.emit('getMessages', { code: 500, message: 'Failed to fetch messages', body: [] });
       }
     });
 
     /**
-     * 6. Mark Message as Read
-     * Client emits: 'readMsg', { token: '<jwt_token>', receiverId: 5, roomId: 12 }
+     * 7. syncMessages: Catch-up after socket reconnect using afterMessageId or since timestamp.
      */
-    socket.on("readMsg", async (getData) => {
+    socket.on('syncMessages', async (getData) => {
       try {
-        if (!getData || !getData.token) return;
-        const isValidToken = await middleware.authenticateToken(getData.token);
-        if (!isValidToken.success) return;
+        const user = await authenticateSocket(socket, 'syncMessages', getData);
+        if (!user) return;
 
-        socket.emit("readMsg", {
+        const userId = user.id;
+        const whereClause = {
+          [Op.or]: [{ senderId: userId }, { receiverId: userId }],
+        };
+        if (getData.roomId) whereClause.roomId = Number(getData.roomId);
+        if (getData.afterMessageId) {
+          whereClause.id = { [Op.gt]: Number(getData.afterMessageId) };
+        } else if (getData.since) {
+          whereClause.createdAt = { [Op.gt]: new Date(getData.since) };
+        }
+
+        const missed = await messages.findAll({
+          where: whereClause,
+          order: [['id', 'ASC']],
+          limit: parseInt(getData.limit) || 100,
+        });
+
+        const totalUnread = await messages.count({
+          where: { receiverId: userId, isRead: false },
+        });
+
+        socket.emit('syncMessages', {
           code: 200,
-          message: "Messages marked as read",
+          message: 'Messages synced',
+          totalUnread,
+          body: missed.map((m) => formatMessage(m, userId)),
+        });
+      } catch (error) {
+        console.error('[Socket] syncMessages error:', error);
+        socket.emit('syncMessages', { code: 500, message: 'Failed to sync messages', body: [] });
+      }
+    });
+
+    /**
+     * 8. readMsg: Persists isRead & readAt in DB and broadcasts 'messageRead' receipt to sender.
+     */
+    socket.on('readMsg', async (getData) => {
+      try {
+        const user = await authenticateSocket(socket, 'readMsg', getData);
+        if (!user) return;
+
+        const readerId = user.id;
+        let roomId = getData.roomId ? Number(getData.roomId) : null;
+        let otherUserId = getData.receiverId ? Number(getData.receiverId) : null;
+
+        if (!roomId && otherUserId) {
+          const room = await chatRoom.findOne({
+            where: {
+              [Op.or]: [
+                { senderId: readerId, receiverId: otherUserId },
+                { senderId: otherUserId, receiverId: readerId },
+              ],
+            },
+          });
+          if (room) roomId = room.id;
+        }
+
+        if (roomId && !otherUserId) {
+          const room = await chatRoom.findByPk(roomId, { raw: true });
+          if (room) {
+            otherUserId = Number(room.senderId) === Number(readerId) ? room.receiverId : room.senderId;
+          }
+        }
+
+        const unreadWhere = {
+          receiverId: readerId,
+          isRead: false,
+          ...(roomId ? { roomId } : {}),
+          ...(otherUserId ? { senderId: otherUserId } : {}),
+        };
+
+        const unreadMsgs = await messages.findAll({
+          where: unreadWhere,
+          attributes: ['id'],
+          order: [['id', 'ASC']],
+          raw: true,
+        });
+        const messageIds = unreadMsgs.map((m) => m.id);
+        const lastReadMessageId = messageIds.length > 0 ? messageIds[messageIds.length - 1] : null;
+        const readAt = new Date();
+
+        if (messageIds.length > 0) {
+          await messages.update(
+            { isRead: true, readAt },
+            { where: { id: messageIds } }
+          );
+        }
+
+        const receiptPayload = {
+          code: 200,
+          message: 'Messages marked as read',
           body: {
-            roomId: getData.roomId,
-            receiverId: getData.receiverId,
+            roomId,
+            readBy: readerId,
+            messageIds,
+            lastReadMessageId,
+            readAt: readAt.toISOString(),
+            unreadCount: 0,
+          },
+        };
+
+        socket.emit('readMsg', receiptPayload);
+
+        if (otherUserId) {
+          io.to(`user_${otherUserId}`).emit('messageRead', receiptPayload.body);
+          io.to(`user_${otherUserId}`).emit('readMsg', receiptPayload);
+        }
+        if (roomId) {
+          socket.to(`room_${roomId}`).emit('messageRead', receiptPayload.body);
+        }
+      } catch (error) {
+        console.error('[Socket] readMsg error:', error);
+      }
+    });
+
+    /**
+     * 9. clearChat / undoClearChat / hideRoom:
+     * clearChat stores per-user watermark in clearedChats (does NOT erase other party's messages, supports undo).
+     */
+    socket.on('clearChat', async (getData) => {
+      try {
+        const user = await authenticateSocket(socket, 'clearChat', getData);
+        if (!user) return;
+
+        const roomId = Number(getData.roomId);
+        if (!roomId) return socket.emit('clearChat', { code: 400, message: 'roomId is required' });
+
+        const latest = await messages.findOne({
+          where: { roomId },
+          order: [['id', 'DESC']],
+          attributes: ['id'],
+          raw: true,
+        });
+        const watermark = latest ? Number(latest.id) : 0;
+
+        const [row, created] = await clearedChats.findOrCreate({
+          where: { roomId, userId: user.id },
+          defaults: {
+            clearedBeforeMessageId: watermark,
+            clearedAt: new Date(),
+            isHidden: Boolean(getData.hideRoom),
           },
         });
-      } catch (error) {
-        console.error("[Socket] readMsg error:", error);
-      }
-    });
-
-    /**
-     * 7. Clear Chat
-     * Client emits: 'clearChat', { token: '<jwt_token>', roomId: 12 }
-     */
-    socket.on("clearChat", async (getData) => {
-      try {
-        if (!getData || !getData.token) return;
-        const isValidToken = await middleware.authenticateToken(getData.token);
-        if (!isValidToken.success) {
-          return socket.emit("clearChat", {
-            code: 401,
-            message: "Session Expired",
+        if (!created) {
+          await row.update({
+            clearedBeforeMessageId: watermark,
+            clearedAt: new Date(),
+            isHidden: Boolean(getData.hideRoom),
           });
         }
 
-        socket.emit("clearChat", {
+        socket.emit('clearChat', {
           code: 200,
-          message: "Chat cleared successfully",
+          message: 'Chat cleared successfully',
+          body: { roomId, clearedBeforeMessageId: watermark, canUndo: true },
         });
       } catch (error) {
-        console.error("[Socket] clearChat error:", error);
+        console.error('[Socket] clearChat error:', error);
+        socket.emit('clearChat', { code: 500, message: 'Something went wrong' });
+      }
+    });
+
+    socket.on('undoClearChat', async (getData) => {
+      try {
+        const user = await authenticateSocket(socket, 'undoClearChat', getData);
+        if (!user) return;
+
+        const roomId = Number(getData.roomId);
+        if (!roomId) return socket.emit('undoClearChat', { code: 400, message: 'roomId is required' });
+
+        await clearedChats.update(
+          { clearedBeforeMessageId: 0, clearedAt: null, isHidden: false },
+          { where: { roomId, userId: user.id } }
+        );
+
+        socket.emit('undoClearChat', {
+          code: 200,
+          message: 'Chat history restored',
+          body: { roomId },
+        });
+      } catch (error) {
+        console.error('[Socket] undoClearChat error:', error);
+      }
+    });
+
+    socket.on('hideRoom', async (getData) => {
+      try {
+        const user = await authenticateSocket(socket, 'hideRoom', getData);
+        if (!user) return;
+
+        const roomId = Number(getData.roomId);
+        if (!roomId) return socket.emit('hideRoom', { code: 400, message: 'roomId is required' });
+
+        const [row, created] = await clearedChats.findOrCreate({
+          where: { roomId, userId: user.id },
+          defaults: { isHidden: true },
+        });
+        if (!created) await row.update({ isHidden: true });
+
+        socket.emit('hideRoom', { code: 200, message: 'Conversation hidden', body: { roomId } });
+      } catch (error) {
+        console.error('[Socket] hideRoom error:', error);
+      }
+    });
+
+    /**
+     * 10. Typing Indicators & Presence Lookup
+     */
+    socket.on('typing', async (data) => {
+      try {
+        const user = await authenticateSocket(socket, 'typing', data);
+        if (!user) return;
+        const payload = {
+          roomId: data.roomId ? Number(data.roomId) : null,
+          userId: user.id,
+          isTyping: data.isTyping !== undefined ? Boolean(data.isTyping) : true,
+        };
+        if (data.receiverId) io.to(`user_${Number(data.receiverId)}`).emit('typingIndicator', payload);
+        if (data.roomId) socket.to(`room_${Number(data.roomId)}`).emit('typingIndicator', payload);
+      } catch (err) {
+        console.error('[Socket] typing error:', err.message);
+      }
+    });
+
+    socket.on('stopTyping', async (data) => {
+      try {
+        const user = await authenticateSocket(socket, 'stopTyping', data);
+        if (!user) return;
+        const payload = {
+          roomId: data.roomId ? Number(data.roomId) : null,
+          userId: user.id,
+          isTyping: false,
+        };
+        if (data.receiverId) io.to(`user_${Number(data.receiverId)}`).emit('typingIndicator', payload);
+        if (data.roomId) socket.to(`room_${Number(data.roomId)}`).emit('typingIndicator', payload);
+      } catch (err) {
+        console.error('[Socket] stopTyping error:', err.message);
+      }
+    });
+
+    socket.on('getUserPresence', async (data) => {
+      try {
+        const user = await authenticateSocket(socket, 'getUserPresence', data);
+        if (!user) return;
+        const ids = Array.isArray(data.userIds)
+          ? data.userIds.map(Number)
+          : data.userId
+          ? [Number(data.userId)]
+          : [];
+        if (ids.length === 0) {
+          return socket.emit('getUserPresence', { code: 400, message: 'userId or userIds required', body: [] });
+        }
+        const rows = await users.findAll({
+          where: { id: ids },
+          attributes: ['id', 'socketId', 'updatedAt'],
+          raw: true,
+        });
+        socket.emit('getUserPresence', {
+          code: 200,
+          message: 'Presence fetched',
+          body: rows.map((u) => ({
+            userId: u.id,
+            isOnline: Boolean(u.socketId),
+            lastSeenAt: u.updatedAt,
+          })),
+        });
+      } catch (err) {
+        console.error('[Socket] getUserPresence error:', err.message);
+      }
+    });
+
+    /**
+     * 11. Persistent Block User over Socket (synced with REST blockedUsers table)
+     */
+    socket.on('blockUser', async (data) => {
+      try {
+        const user = await authenticateSocket(socket, 'blockUser', data);
+        if (!user) return;
+
+        const blockerId = user.id;
+        const blockedUserId = Number(data.blockTo || data.blockedUserId || data.userId);
+        if (!blockedUserId || blockedUserId === blockerId) {
+          return socket.emit('blockUser', { code: 400, message: 'Invalid user to block', body: {} });
+        }
+
+        const existing = await blockedUsers.findOne({ where: { blockerId, blockedUserId } });
+        let isBlocked = false;
+        if (existing) {
+          await existing.destroy();
+          isBlocked = false;
+        } else {
+          await blockedUsers.create({ blockerId, blockedUserId, reason: data.reason || null });
+          isBlocked = true;
+        }
+
+        socket.emit('blockUser', {
+          code: 200,
+          message: isBlocked ? 'User blocked successfully' : 'User unblocked successfully',
+          body: { blockByMe: isBlocked ? 1 : 0, blockByOther: 0, blockedUserId },
+        });
+        io.to(`user_${blockedUserId}`).emit('blockUser', {
+          code: 200,
+          message: isBlocked ? 'You were blocked by user' : 'You were unblocked by user',
+          body: { blockByMe: 0, blockByOther: isBlocked ? 1 : 0, blockedBy: blockerId },
+        });
+      } catch (error) {
+        console.error('[Socket] blockUser error:', error);
+        socket.emit('blockUser', { code: 500, message: 'Failed to update block status' });
+      }
+    });
+
+    /**
+     * 12. Support Chat (Guest/Host <-> Break Support Agent)
+     */
+    const findOrCreateSupportRoom = async (userId) => {
+      const adminUser = await users.findOne({ where: { role: 'Admin' }, attributes: ['id'], raw: true });
+      const supportAgentId = adminUser ? adminUser.id : 1;
+      let room = await chatRoom.findOne({
+        where: {
+          roomType: 'support',
+          [Op.or]: [{ senderId: userId }, { receiverId: userId }],
+        },
+      });
+      if (!room) {
+        room = await chatRoom.create({
+          senderId: userId,
+          receiverId: supportAgentId,
+          roomType: 'support',
+        });
+      }
+      return { room, supportAgentId };
+    };
+
+    socket.on('support:join', async (data) => {
+      try {
+        const user = await authenticateSocket(socket, 'support:join', data);
+        if (!user) return;
+        const { room } = await findOrCreateSupportRoom(user.id);
+        socket.join(`room_${room.id}`);
+        socket.join(`support_${room.id}`);
+        socket.emit('support:join', {
+          code: 200,
+          message: 'Connected to Break Support',
+          body: { roomId: room.id, roomType: 'support' },
+        });
+      } catch (err) {
+        console.error('[Socket] support:join error:', err.message);
+      }
+    });
+
+    socket.on('support:sendMessage', async (data) => {
+      try {
+        const user = await authenticateSocket(socket, 'support:sendMessage', data);
+        if (!user) return;
+
+        const textMessage = data.message ? String(data.message).trim() : '';
+        if (!textMessage) {
+          return socket.emit('support:sendMessage', { code: 400, message: 'Message cannot be empty' });
+        }
+
+        let room;
+        let receiverId;
+        if (user.role === 'Admin' && data.roomId) {
+          room = await chatRoom.findByPk(Number(data.roomId));
+          if (!room) return socket.emit('support:sendMessage', { code: 404, message: 'Support room not found' });
+          receiverId = Number(room.senderId) === Number(user.id) ? room.receiverId : room.senderId;
+        } else {
+          const res = await findOrCreateSupportRoom(user.id);
+          room = res.room;
+          receiverId = res.supportAgentId;
+        }
+
+        socket.join(`room_${room.id}`);
+        const created = await messages.create({
+          roomId: room.id,
+          senderId: user.id,
+          receiverId,
+          message: textMessage,
+          messageType: data.messageType || 'text',
+          mediaUrl: data.mediaUrl || null,
+          isRead: false,
+        });
+        await chatRoom.update({ lastMsgId: created.id, updatedAt: new Date() }, { where: { id: room.id } });
+
+        // Mirror initial support tickets into contactUs if from guest/host
+        if (user.role !== 'Admin') {
+          try {
+            await contactUs.create({
+              userId: user.id,
+              name: user.name || 'Break User',
+              email: user.email || '',
+              message: textMessage,
+            });
+          } catch {}
+        }
+
+        const payload = {
+          code: 200,
+          message: 'Support message sent',
+          body: { ...formatMessage(created, user.id), roomType: 'support' },
+        };
+
+        socket.emit('support:sendMessage', payload);
+        io.to(`user_${receiverId}`).emit('support:newMessage', payload);
+        io.to('admin_panel').emit('support:newMessage', payload);
+      } catch (err) {
+        console.error('[Socket] support:sendMessage error:', err.message);
+      }
+    });
+
+    socket.on('support:getMessages', async (data) => {
+      try {
+        const user = await authenticateSocket(socket, 'support:getMessages', data);
+        if (!user) return;
+        const { room } = await findOrCreateSupportRoom(user.id);
+        const roomId = data.roomId ? Number(data.roomId) : room.id;
+        const rows = await messages.findAll({
+          where: { roomId },
+          order: [['id', 'DESC']],
+          limit: parseInt(data.limit) || 30,
+        });
+        socket.emit('support:getMessages', {
+          code: 200,
+          message: 'Support messages fetched',
+          roomId,
+          body: rows.map((m) => formatMessage(m, user.id)),
+        });
+      } catch (err) {
+        console.error('[Socket] support:getMessages error:', err.message);
       }
     });
   });

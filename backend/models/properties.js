@@ -80,6 +80,27 @@ module.exports = function(sequelize, DataTypes) {
       type: DataTypes.ENUM('Not_Uploaded', 'Pending', 'Approved', 'Rejected'),
       allowNull: false,
       defaultValue: 'Not_Uploaded'
+    },
+    reviewStatus: {
+      type: DataTypes.ENUM('Draft', 'In_Review', 'Approved', 'Rejected'),
+      allowNull: false,
+      defaultValue: 'In_Review'
+    },
+    rejectionReason: {
+      type: DataTypes.TEXT,
+      allowNull: true
+    },
+    houseRules: {
+      type: DataTypes.TEXT,
+      allowNull: true
+    },
+    bookingSettings: {
+      type: DataTypes.TEXT,
+      allowNull: true
+    },
+    checkInInstructions: {
+      type: DataTypes.TEXT,
+      allowNull: true
     }
   }, {
     sequelize,

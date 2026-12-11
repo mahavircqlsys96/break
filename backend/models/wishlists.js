@@ -23,6 +23,10 @@ module.exports = function(sequelize, DataTypes) {
         key: 'id'
       }
     },
+    folderId: {
+      type: DataTypes.BIGINT.UNSIGNED,
+      allowNull: true
+    },
     wishlistName: {
       type: DataTypes.STRING(255),
       allowNull: true

@@ -62,6 +62,27 @@ module.exports = function(sequelize, DataTypes) {
     value: {
       type: DataTypes.TINYINT.UNSIGNED,
       allowNull: false
+    },
+    bookingId: {
+      type: DataTypes.BIGINT.UNSIGNED,
+      allowNull: true
+    },
+    reviewType: {
+      type: DataTypes.ENUM('guest_to_property', 'host_to_guest'),
+      allowNull: false,
+      defaultValue: 'guest_to_property'
+    },
+    photos: {
+      type: DataTypes.TEXT,
+      allowNull: true
+    },
+    hostReply: {
+      type: DataTypes.TEXT,
+      allowNull: true
+    },
+    hostRepliedAt: {
+      type: DataTypes.DATE,
+      allowNull: true
     }
   }, {
     sequelize,
