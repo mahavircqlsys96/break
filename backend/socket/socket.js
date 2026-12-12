@@ -48,16 +48,45 @@ const formatMessage = (m, currentUserId) => {
   };
 };
 
+const extractTokenFromInput = (socket, data) => {
+  let raw = null;
+  if (data && typeof data === 'object') {
+    for (const [k, v] of Object.entries(data)) {
+      const cleanKey = k.trim().toLowerCase();
+      if ((cleanKey === 'token' || cleanKey === 'authorization') && v) {
+        raw = v;
+        break;
+      }
+    }
+  }
+  if (!raw && socket?.handshake) {
+    raw =
+      socket.handshake.auth?.token ||
+      socket.handshake.headers?.authorization ||
+      socket.handshake.headers?.token ||
+      socket.handshake.query?.token ||
+      null;
+  }
+  if (!raw && socket?.authToken) {
+    raw = socket.authToken;
+  }
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed.toLowerCase().startsWith('bearer ') ? trimmed.slice(7).trim() : trimmed;
+};
+
 async function authenticateSocket(socket, eventName, data) {
-  if (!data || !data.token) {
+  const token = extractTokenFromInput(socket, data);
+  if (!token) {
     socket.emit(eventName, { code: 400, message: 'Token is required', body: {} });
     return null;
   }
-  const check = await middleware.authenticateToken(data.token);
+  const check = await middleware.authenticateToken(token);
   if (!check.success || !check.user) {
     socket.emit(eventName, { code: 401, message: 'Session Expired', body: {} });
     return null;
   }
+  socket.authToken = token;
   return check.user;
 }
 
@@ -92,6 +121,24 @@ async function findOrCreateDirectRoom({ senderId, receiverId, propertyId = null,
 module.exports = function (io) {
   io.on('connection', function (socket) {
     console.log(`[Socket] New connection: ${socket.id}`);
+
+    // Normalize incoming payloads (supports JSON strings & trims accidental whitespace in keys)
+    socket.use((packet, next) => {
+      if (Array.isArray(packet) && packet.length > 1) {
+        let arg = packet[1];
+        if (typeof arg === 'string') {
+          arg = parseJsonSafe(arg, arg);
+        }
+        if (arg && typeof arg === 'object' && !Array.isArray(arg)) {
+          const normalized = {};
+          for (const [k, v] of Object.entries(arg)) {
+            normalized[k.trim()] = v;
+          }
+          packet[1] = normalized;
+        }
+      }
+      next();
+    });
 
     /**
      * 1. connectUser: Authenticate, store socketId, join personal room & notify presence.
