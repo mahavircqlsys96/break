@@ -1377,7 +1377,7 @@
                 {
                   "key": "type",
                   "value": "upcoming",
-                  "description": "upcoming or past"
+                  "description": "upcoming | past | cancelled | confirmed | completed | pending"
                 }
               ]
             }
@@ -2247,12 +2247,18 @@
                   "type": "text"
                 },
                 {
+                  "key": "uaePassToken",
+                  "value": "{{uaePassAssertionJwt}}",
+                  "type": "text",
+                  "description": "Provider-issued signed JWT assertion or pass uaePassCode"
+                },
+                {
                   "key": "idDocumentNumber",
                   "value": "UAE-PASS-USER-ID",
                   "type": "text"
                 }
               ],
-              "description": "No photos or selfie image needed for UAE Pass verification."
+              "description": "Requires a valid UAE Pass provider assertion (uaePassToken / idToken / uaePassCode). No document photos or selfie needed."
             },
             "url": {
               "raw": "{{BaseUrl}}/host/submitVerification",

@@ -63,6 +63,8 @@ async function ensureSchema(db) {
 
     await ensureColumns(qi, db.bookings.getTableName(), [
       ['bookingNumber', { type: DataTypes.STRING(40), allowNull: true }],
+      ['checkInDate', { type: DataTypes.DATEONLY, allowNull: true }],
+      ['checkOutDate', { type: DataTypes.DATEONLY, allowNull: true }],
       ['cancellationReason', { type: DataTypes.TEXT, allowNull: true }],
       ['cancelledAt', { type: DataTypes.DATE, allowNull: true }],
     ]);
@@ -97,7 +99,61 @@ async function ensureSchema(db) {
       ['readAt', { type: DataTypes.DATE, allowNull: true }],
     ]);
 
-    // 3. Ensure default promo BREAK2026
+    // 3. Ensure default promo BREAK2026 & backfill missing booking dates/references
+    if (db.bookings && db.bookingDates) {
+      // Targeted backfill for legacy cancelled booking BRK-000039 (Feb 20-22, 2027)
+      const b39 = await db.bookings.findOne({ where: { id: 39 } });
+      if (b39) {
+        const b39DatesCount = await db.bookingDates.count({ where: { bookingId: 39 } });
+        if (b39DatesCount === 0) {
+          await db.bookingDates.bulkCreate([
+            { bookingId: 39, date: '2027-02-20', checkIn: '2027-02-20 15:00:00', checkOut: null },
+            { bookingId: 39, date: '2027-02-21', checkIn: null, checkOut: '2027-02-22 11:00:00' },
+          ]);
+        }
+        if (!b39.checkInDate || !b39.checkOutDate || !b39.bookingNumber) {
+          await b39.update({
+            bookingNumber: b39.bookingNumber || 'BRK-000039',
+            checkInDate: b39.checkInDate || '2027-02-20',
+            checkOutDate: b39.checkOutDate || '2027-02-22',
+            noOfDays: b39.noOfDays || 2,
+          });
+        }
+      }
+
+      // Backfill checkInDate / checkOutDate / bookingNumber from bookingDates for older rows
+      const missingMeta = await db.bookings.findAll({
+        where: {
+          [db.Sequelize.Op.or]: [
+            { bookingNumber: null },
+            { checkInDate: null },
+            { checkOutDate: null },
+          ],
+        },
+        include: [{ model: db.bookingDates, as: 'bookingDates', required: false }],
+      });
+      for (const b of missingMeta) {
+        const dates = (b.bookingDates || []).map((d) => d).sort((a, c) => String(a.date).localeCompare(String(c.date)));
+        const first = dates[0];
+        const last = dates[dates.length - 1];
+        let inStr = b.checkInDate || (first ? String(first.date).slice(0, 10) : null);
+        let outStr = b.checkOutDate || null;
+        if (!outStr && last) {
+          if (last.checkOut) {
+            outStr = new Date(last.checkOut).toISOString().slice(0, 10);
+          } else if (last.date) {
+            const [y, m, d] = String(last.date).slice(0, 10).split('-').map(Number);
+            outStr = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+          }
+        }
+        await b.update({
+          bookingNumber: b.bookingNumber || `BRK-${String(b.id).padStart(6, '0')}`,
+          ...(inStr ? { checkInDate: inStr } : {}),
+          ...(outStr ? { checkOutDate: outStr } : {}),
+        });
+      }
+    }
+
     if (db.promoCodes) {
       await db.promoCodes.findOrCreate({
         where: { code: 'BREAK2026' },

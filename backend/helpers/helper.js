@@ -94,6 +94,90 @@ module.exports = {
   },
 
 
+  isValidNonExpiredDate: (dateStr) => {
+    if (!dateStr || typeof dateStr !== 'string') return { valid: false, error: 'Date string (YYYY-MM-DD) is required' };
+    const clean = dateStr.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+      return { valid: false, error: 'Date must be in YYYY-MM-DD format' };
+    }
+    const [y, m, d] = clean.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+      return { valid: false, error: 'Invalid calendar date' };
+    }
+    const todayStr = new Date().toISOString().slice(0, 10);
+    if (clean < todayStr) {
+      return { valid: false, error: 'Document is expired. Expiry date must be today or in the future' };
+    }
+    return { valid: true, date: clean };
+  },
+  isValidDocumentUrl: (val, kind = 'image') => {
+    if (!val || typeof val !== 'string') return false;
+    const raw = val.trim();
+    if (!raw) return false;
+    const isPath = raw.startsWith('/images/') || /^https?:\/\//i.test(raw);
+    if (!isPath) return false;
+    const cleanPath = raw.split('?')[0].toLowerCase();
+    const allowedExts =
+      kind === 'permit'
+        ? ['.pdf', '.jpg', '.jpeg', '.png', '.webp']
+        : ['.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'];
+    return allowedExts.some((ext) => cleanPath.endsWith(ext));
+  },
+  validateUploadedFile: (file, options = {}) => {
+    const kind = options.kind || 'image';
+    const maxBytes = options.maxBytes || 10 * 1024 * 1024;
+    if (!file || typeof file !== 'object') {
+      return { valid: false, error: 'Uploaded file is required' };
+    }
+    const size = Number(file.size || (file.data ? file.data.length : 0));
+    if (!size || size <= 0) {
+      return { valid: false, error: 'Uploaded file cannot be empty' };
+    }
+    if (size > maxBytes) {
+      return { valid: false, error: `File exceeds maximum size of ${Math.round(maxBytes / (1024 * 1024))}MB` };
+    }
+
+    const name = String(file.name || '').toLowerCase();
+    const ext = path.extname(name);
+    const mime = String(file.mimetype || '').toLowerCase();
+
+    const imageExts = ['.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'];
+    const imageMimes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/heic', 'image/heif'];
+    const permitExts = ['.pdf', '.jpg', '.jpeg', '.png', '.webp'];
+    const permitMimes = ['application/pdf', 'image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+
+    const allowedExts = kind === 'permit' ? permitExts : imageExts;
+    const allowedMimes = kind === 'permit' ? permitMimes : imageMimes;
+
+    if (!allowedExts.includes(ext)) {
+      return { valid: false, error: `Invalid file extension "${ext || 'unknown'}". Allowed: ${allowedExts.join(', ')}` };
+    }
+    if (mime && mime !== 'application/octet-stream' && !allowedMimes.includes(mime)) {
+      return { valid: false, error: `Invalid file MIME type "${mime}". Allowed: ${allowedMimes.join(', ')}` };
+    }
+
+    // Magic-byte signature check when buffer is in memory
+    if (Buffer.isBuffer(file.data) && file.data.length >= 4) {
+      const b = file.data;
+      const isJpeg = b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+      const isPng = b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
+      const isWebp = b.length >= 12 && b.slice(0, 4).toString('ascii') === 'RIFF' && b.slice(8, 12).toString('ascii') === 'WEBP';
+      const isHeic = b.length >= 12 && b.slice(4, 8).toString('ascii') === 'ftyp';
+      const isPdf = b.slice(0, 4).toString('ascii') === '%PDF';
+
+      const signatureOk =
+        kind === 'permit'
+          ? (ext === '.pdf' ? isPdf : isJpeg || isPng || isWebp)
+          : isJpeg || isPng || isWebp || isHeic;
+
+      if (!signatureOk) {
+        return { valid: false, error: `File contents do not match a valid ${kind === 'permit' ? 'PDF or image' : 'image'} format` };
+      }
+    }
+
+    return { valid: true };
+  },
   toImageUrl: (req, val) => {
     if (!val) return null;
     const raw = String(val).trim();

@@ -110,7 +110,8 @@
           "direction": "client_to_server_and_ack",
           "emitEvent": "initChat",
           "aliasEmitEvent": "joinRoom",
-          "listenEvent": "initChat",
+          "listenEvents": ["initChat", "joinRoom"],
+          "notes": "Emitting either 'initChat' or 'joinRoom' replies on 'initChat' (and also 'joinRoom' when 'joinRoom' was emitted).",
           "emitPayload": {
             "token": "{{token}}",
             "receiverId": 2,

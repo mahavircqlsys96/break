@@ -87,6 +87,14 @@ module.exports = function(sequelize, DataTypes) {
       type: DataTypes.STRING(40),
       allowNull: true
     },
+    checkInDate: {
+      type: DataTypes.DATEONLY,
+      allowNull: true
+    },
+    checkOutDate: {
+      type: DataTypes.DATEONLY,
+      allowNull: true
+    },
     cancellationReason: {
       type: DataTypes.TEXT,
       allowNull: true

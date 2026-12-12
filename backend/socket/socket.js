@@ -242,7 +242,7 @@ module.exports = function (io) {
           blockedUsers.findOne({ where: { blockerId: receiverId, blockedUserId: senderId } }),
         ]);
 
-        socket.emit(eventName, {
+        const payload = {
           code: 200,
           message: 'Chat room ready',
           body: {
@@ -263,7 +263,12 @@ module.exports = function (io) {
             blockByMe: Boolean(blockByMe),
             blockByOther: Boolean(blockByOther),
           },
-        });
+        };
+
+        socket.emit(eventName, payload);
+        if (eventName === 'joinRoom') {
+          socket.emit('initChat', payload);
+        }
       } catch (error) {
         console.error(`[Socket] ${eventName} error:`, error);
         socket.emit(eventName, { code: 500, message: 'Failed to initialize chat', body: {} });

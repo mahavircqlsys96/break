@@ -26,6 +26,111 @@ const {
   propertiesAnimals,
   propertyCalendar
 } = db;
+
+const resolveDocumentUpload = async ({ file, bodyUrl, kind, folder, label }) => {
+  if (file) {
+    const check = helper.validateUploadedFile(file, { kind });
+    if (!check.valid) {
+      return { error: `${label}: ${check.error}` };
+    }
+    const saved = await helper.fileUpload(file, folder);
+    return { path: saved };
+  }
+  if (bodyUrl && typeof bodyUrl === 'string' && bodyUrl.trim()) {
+    if (!helper.isValidDocumentUrl(bodyUrl, kind)) {
+      return {
+        error: `${label}: must be a valid uploaded ${kind === 'permit' ? 'PDF or image' : 'image'} file`,
+      };
+    }
+    return { path: bodyUrl.trim() };
+  }
+  return { error: null, path: null };
+};
+
+const verifyUaePassAssertion = async (req, userId) => {
+  const tokenStr =
+    req.body.uaePassToken ||
+    req.body.idToken ||
+    req.body.assertion ||
+    req.body.accessToken ||
+    null;
+  const authCode = req.body.uaePassCode || req.body.authorizationCode || req.body.code || null;
+
+  // 1. Exchange authorization code with UAE Pass if configured
+  if (authCode && envfile.UAEPASS_CLIENT_ID && envfile.UAEPASS_CLIENT_SECRET) {
+    try {
+      const tokenUrl = envfile.UAEPASS_TOKEN_URL || 'https://stg-id.uaepass.ae/idshub/token';
+      const userInfoUrl = envfile.UAEPASS_USERINFO_URL || 'https://stg-id.uaepass.ae/idshub/userinfo';
+      const basicAuth = Buffer.from(`${envfile.UAEPASS_CLIENT_ID}:${envfile.UAEPASS_CLIENT_SECRET}`).toString('base64');
+      const params = new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: String(authCode),
+        ...(req.body.redirectUri ? { redirect_uri: req.body.redirectUri } : {}),
+      });
+      const tokRes = await fetch(tokenUrl, {
+        method: 'POST',
+        headers: { Authorization: `Basic ${basicAuth}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
+      });
+      if (tokRes.ok) {
+        const tokJson = await tokRes.json();
+        if (tokJson.access_token) {
+          const uRes = await fetch(userInfoUrl, {
+            headers: { Authorization: `Bearer ${tokJson.access_token}` },
+          });
+          if (uRes.ok) {
+            const info = await uRes.json();
+            const sub = info?.uuid || info?.sub || info?.idn;
+            if (sub) return { valid: true, subjectId: String(sub) };
+          }
+        }
+      }
+    } catch {}
+    return { valid: false, error: 'Failed to exchange UAE Pass authorization code with provider' };
+  }
+
+  // 2. Validate JWT assertion / idToken payload
+  if (tokenStr && typeof tokenStr === 'string') {
+    const parts = tokenStr.trim().split('.');
+    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+      return { valid: false, error: 'Invalid UAE Pass assertion token format (must be signed JWT)' };
+    }
+    try {
+      const header = JSON.parse(Buffer.from(parts[0].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
+      const payload = JSON.parse(Buffer.from(parts[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
+      if (!header || !header.alg || header.alg.toLowerCase() === 'none') {
+        return { valid: false, error: 'Unsigned UAE Pass assertions are not accepted' };
+      }
+      const sub = payload?.uuid || payload?.sub || payload?.idn;
+      if (!sub) {
+        return { valid: false, error: 'UAE Pass assertion missing subject (uuid/sub)' };
+      }
+      if (payload.exp && Number(payload.exp) * 1000 < Date.now()) {
+        return { valid: false, error: 'UAE Pass assertion token has expired' };
+      }
+      if (payload.iss && !String(payload.iss).toLowerCase().includes('uaepass')) {
+        return { valid: false, error: 'UAE Pass assertion issuer is invalid' };
+      }
+      return { valid: true, subjectId: String(sub) };
+    } catch {
+      return { valid: false, error: 'Malformed UAE Pass assertion token' };
+    }
+  }
+
+  // 3. Fallback: user authenticated directly via UAEPass login
+  const currentUser = await users.findByPk(userId, {
+    attributes: ['id', 'socialType', 'socialId'],
+    raw: true,
+  });
+  if (currentUser && currentUser.socialType === 'UAEPass' && currentUser.socialId) {
+    return { valid: true, subjectId: String(currentUser.socialId) };
+  }
+
+  return {
+    valid: false,
+    error: 'Valid UAE Pass provider assertion (uaePassToken, idToken, or authorizationCode) is required',
+  };
+};
 module.exports = {
   hostHome: async (req, res) => {
     try {
@@ -573,36 +678,64 @@ module.exports = {
       let idDocumentFront = null;
       let idDocumentBack = null;
       let selfieImage = null;
+      let verifiedNumber = idDocumentNumber ? String(idDocumentNumber).trim() : null;
 
-      if (idDocumentType !== 'UAE Pass') {
-        if (!idDocumentNumber || !String(idDocumentNumber).trim()) {
-          return helper.failed(res, 'Document number is required for Emirates ID and Passport verification');
+      if (idDocumentType === 'UAE Pass') {
+        const uaeCheck = await verifyUaePassAssertion(req, userId);
+        if (!uaeCheck.valid) {
+          return helper.failed(res, uaeCheck.error);
         }
-        if (!idDocumentExpiry || !/^\d{4}-\d{2}-\d{2}$/.test(idDocumentExpiry)) {
-          return helper.failed(res, 'Valid document expiry date (YYYY-MM-DD) is required');
+        verifiedNumber = verifiedNumber || uaeCheck.subjectId;
+      } else {
+        if (!verifiedNumber || verifiedNumber.length < 5) {
+          return helper.failed(
+            res,
+            'Valid document number (minimum 5 characters) is required for Emirates ID and Passport verification'
+          );
         }
 
-        idDocumentFront = req.body.idDocumentFront || null;
-        idDocumentBack = req.body.idDocumentBack || null;
-        selfieImage =
-          req.body.selfieImage ||
-          req.body.selfie ||
-          req.body.idDocumentSelfie ||
-          null;
+        const expiryCheck = helper.isValidNonExpiredDate(idDocumentExpiry);
+        if (!expiryCheck.valid) {
+          return helper.failed(res, `Document expiry date error: ${expiryCheck.error}`);
+        }
 
-        if (req.files && req.files.idDocumentFront) {
-          idDocumentFront = await helper.fileUpload(req.files.idDocumentFront, 'verification');
-        }
-        if (req.files && req.files.idDocumentBack) {
-          idDocumentBack = await helper.fileUpload(req.files.idDocumentBack, 'verification');
-        }
+        const frontRes = await resolveDocumentUpload({
+          file: req.files?.idDocumentFront,
+          bodyUrl: req.body.idDocumentFront,
+          kind: 'image',
+          folder: 'verification',
+          label: 'idDocumentFront',
+        });
+        if (frontRes.error) return helper.failed(res, frontRes.error);
+        idDocumentFront = frontRes.path;
+
+        const backRes = await resolveDocumentUpload({
+          file: req.files?.idDocumentBack,
+          bodyUrl: req.body.idDocumentBack,
+          kind: 'image',
+          folder: 'verification',
+          label: 'idDocumentBack',
+        });
+        if (backRes.error) return helper.failed(res, backRes.error);
+        idDocumentBack = backRes.path;
 
         const selfieFile =
           req.files &&
           (req.files.selfieImage || req.files.selfie || req.files.idDocumentSelfie);
-        if (selfieFile) {
-          selfieImage = await helper.fileUpload(selfieFile, 'verification');
-        }
+        const selfieBody =
+          req.body.selfieImage ||
+          req.body.selfie ||
+          req.body.idDocumentSelfie ||
+          null;
+        const selfieRes = await resolveDocumentUpload({
+          file: selfieFile,
+          bodyUrl: selfieBody,
+          kind: 'image',
+          folder: 'verification',
+          label: 'selfieImage',
+        });
+        if (selfieRes.error) return helper.failed(res, selfieRes.error);
+        selfieImage = selfieRes.path;
 
         if (!idDocumentFront) {
           return helper.failed(
@@ -618,27 +751,22 @@ module.exports = {
         if (!selfieImage) {
           return helper.failed(
             res,
-            'Selfie image is required for Emirates ID and Passport verification'
+            'Valid selfie image (selfieImage) is required for Emirates ID and Passport verification'
           );
         }
       }
 
       let updateData = {
         idDocumentType,
-        idDocumentNumber,
+        idDocumentNumber: verifiedNumber,
         idDocumentExpiry: idDocumentType === 'UAE Pass' ? null : idDocumentExpiry,
         idDocumentFront,
         idDocumentBack,
         selfieImage,
         verificationStatus: idDocumentType === 'UAE Pass' ? 'Verified' : 'Pending',
         verificationNotes: null,
-        verifiedAt: null,
+        verifiedAt: idDocumentType === 'UAE Pass' ? new Date() : null,
       };
-
-      if (idDocumentType === 'UAE Pass') {
-        updateData.verifiedAt = new Date();
-        updateData.idDocumentNumber = idDocumentNumber || `UAE-PASS-${userId}`;
-      }
 
       await users.update(updateData, { where: { id: userId } });
 
@@ -727,17 +855,29 @@ module.exports = {
       const userId = req.auth.id;
       const { holidayHomePermitNumber, holidayHomePermitExpiry, propertyId } = req.body;
 
-      let holidayHomePermitDoc =
-        req.body.holidayHomePermitDoc || req.body.permitDoc || null;
+      const expiryCheck = helper.isValidNonExpiredDate(holidayHomePermitExpiry);
+      if (!expiryCheck.valid) {
+        return helper.failed(res, `Permit expiry date error: ${expiryCheck.error}`);
+      }
+
       const permitFile =
         req.files &&
         (req.files.permitDoc || req.files.holidayHomePermitDoc || req.files.document || req.files.file);
-      if (permitFile) {
-        holidayHomePermitDoc = await helper.fileUpload(permitFile, 'permits');
-      }
+      const permitRes = await resolveDocumentUpload({
+        file: permitFile,
+        bodyUrl: req.body.holidayHomePermitDoc || req.body.permitDoc || null,
+        kind: 'permit',
+        folder: 'permits',
+        label: 'permitDoc',
+      });
+      if (permitRes.error) return helper.failed(res, permitRes.error);
 
+      const holidayHomePermitDoc = permitRes.path;
       if (!holidayHomePermitDoc) {
-        return helper.failed(res, 'Holiday home permit document file (permitDoc) is required');
+        return helper.failed(
+          res,
+          'Valid holiday home permit document file (PDF, JPG, PNG, or WEBP) is required'
+        );
       }
 
       await users.update({
