@@ -340,14 +340,72 @@
           }
         },
         {
-          "name": "blockUser (Persistent Sync with REST)",
+          "name": "blockUser (Block / Unblock Persistent Sync with REST)",
           "direction": "bidirectional",
           "emitEvent": "blockUser",
           "listenEvent": "blockUser",
           "emitPayload": {
             "token": "{{token}}",
             "blockTo": 2,
+            "action": "block",
             "reason": "Spam"
+          },
+          "responseExample": {
+            "code": 200,
+            "message": "User blocked successfully",
+            "body": {
+              "blockByMe": 1,
+              "blockByOther": 0,
+              "blockedUserId": 2,
+              "isBlocked": true
+            }
+          }
+        },
+        {
+          "name": "unblockUser",
+          "direction": "bidirectional",
+          "emitEvent": "unblockUser",
+          "listenEvents": ["unblockUser", "blockUser"],
+          "emitPayload": {
+            "token": "{{token}}",
+            "blockedUserId": 2
+          },
+          "responseExample": {
+            "code": 200,
+            "message": "User unblocked successfully",
+            "body": {
+              "blockByMe": 0,
+              "blockByOther": 0,
+              "blockedUserId": 2,
+              "isBlocked": false
+            }
+          }
+        },
+        {
+          "name": "reportChat (Report by Room ID or Message ID)",
+          "direction": "client_to_server_and_ack",
+          "emitEvent": "reportChat",
+          "aliasEmitEvent": "reportUser",
+          "listenEvent": "reportChat",
+          "emitPayload": {
+            "token": "{{token}}",
+            "roomId": 1,
+            "messageId": 101,
+            "reason": "Harassment or spam",
+            "description": "Optional extra details"
+          },
+          "responseExample": {
+            "code": 200,
+            "message": "Report submitted successfully",
+            "body": {
+              "id": 15,
+              "reporterId": 5,
+              "reportedUserId": 2,
+              "roomId": 1,
+              "messageId": 101,
+              "reason": "Harassment or spam",
+              "status": "Pending"
+            }
           }
         }
       ]

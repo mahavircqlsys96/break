@@ -70,8 +70,10 @@ module.exports = (io) => {
   router.delete('/notifications/:id', authController.deleteNotification);
   router.delete('/clearNotification', authController.clearNotification);
 
-  // Moderation (Block & Report)
+  // Moderation (Block, Unblock & Report)
   router.post('/blockUser', userController.toggleBlockUser);
+  router.post('/unblockUser', userController.unblockUser);
+  router.delete('/blockedUsers/:blockedUserId', userController.unblockUser);
   router.get('/blockedUsers', userController.getBlockedUsers);
   router.post('/reportUser', userController.reportUser);
   router.post('/reportChat', userController.reportUser);

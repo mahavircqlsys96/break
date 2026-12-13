@@ -8,6 +8,7 @@ const {
   blockedUsers,
   clearedChats,
   contactUs,
+  reportUser,
 } = require('../models');
 const helper = require('../helpers/helper');
 const middleware = require('../middleware/authMiddleware');
@@ -931,44 +932,118 @@ module.exports = function (io) {
     });
 
     /**
-     * 11. Persistent Block User over Socket (synced with REST blockedUsers table)
+     * 11. Persistent Block / Unblock & Report Chat over Socket (synced with REST tables)
      */
-    socket.on('blockUser', async (data) => {
+    const handleBlockUnblock = async (eventName, data, forcedAction = null) => {
       try {
-        const user = await authenticateSocket(socket, 'blockUser', data);
+        const user = await authenticateSocket(socket, eventName, data);
         if (!user) return;
 
         const blockerId = user.id;
         const blockedUserId = Number(data.blockTo || data.blockedUserId || data.userId);
         if (!blockedUserId || blockedUserId === blockerId) {
-          return socket.emit('blockUser', { code: 400, message: 'Invalid user to block', body: {} });
+          return socket.emit(eventName, { code: 400, message: 'Invalid user to block/unblock', body: {} });
         }
 
+        const action = String(forcedAction || data.action || 'toggle').toLowerCase();
         const existing = await blockedUsers.findOne({ where: { blockerId, blockedUserId } });
         let isBlocked = false;
-        if (existing) {
-          await existing.destroy();
+
+        if (action === 'unblock' || (action === 'toggle' && existing)) {
+          if (existing) await existing.destroy();
           isBlocked = false;
         } else {
-          await blockedUsers.create({ blockerId, blockedUserId, reason: data.reason || null });
+          if (!existing) {
+            await blockedUsers.create({ blockerId, blockedUserId, reason: data.reason || null });
+          }
           isBlocked = true;
         }
 
-        socket.emit('blockUser', {
+        const callerPayload = {
           code: 200,
           message: isBlocked ? 'User blocked successfully' : 'User unblocked successfully',
-          body: { blockByMe: isBlocked ? 1 : 0, blockByOther: 0, blockedUserId },
-        });
+          body: { blockByMe: isBlocked ? 1 : 0, blockByOther: 0, blockedUserId, isBlocked },
+        };
+        socket.emit(eventName, callerPayload);
+        if (eventName === 'unblockUser') {
+          socket.emit('blockUser', callerPayload);
+        }
+
         io.to(`user_${blockedUserId}`).emit('blockUser', {
           code: 200,
           message: isBlocked ? 'You were blocked by user' : 'You were unblocked by user',
-          body: { blockByMe: 0, blockByOther: isBlocked ? 1 : 0, blockedBy: blockerId },
+          body: { blockByMe: 0, blockByOther: isBlocked ? 1 : 0, blockedBy: blockerId, isBlocked },
         });
       } catch (error) {
-        console.error('[Socket] blockUser error:', error);
-        socket.emit('blockUser', { code: 500, message: 'Failed to update block status' });
+        console.error(`[Socket] ${eventName} error:`, error);
+        socket.emit(eventName, { code: 500, message: 'Failed to update block status' });
       }
-    });
+    };
+
+    socket.on('blockUser', (data) => handleBlockUnblock('blockUser', data));
+    socket.on('unblockUser', (data) => handleBlockUnblock('unblockUser', data, 'unblock'));
+
+    const handleReportChat = async (eventName, data) => {
+      try {
+        const user = await authenticateSocket(socket, eventName, data);
+        if (!user) return;
+
+        const reporterId = user.id;
+        const roomId = data.roomId ? Number(data.roomId) : null;
+        const messageId = data.messageId ? Number(data.messageId) : null;
+        const propertyId = data.propertyId ? Number(data.propertyId) : null;
+        const reason = data.reason ? String(data.reason).trim() : '';
+        const description = data.description || '';
+        let reportedUserId = data.reportedUserId || data.userId ? Number(data.reportedUserId || data.userId) : null;
+
+        if (!reason) {
+          return socket.emit(eventName, { code: 400, message: 'reason is required', body: {} });
+        }
+
+        if (!reportedUserId && messageId) {
+          const msg = await messages.findByPk(messageId, { raw: true });
+          if (msg) {
+            reportedUserId = Number(msg.senderId) === Number(reporterId) ? msg.receiverId : msg.senderId;
+          }
+        }
+        if (!reportedUserId && roomId) {
+          const room = await chatRoom.findByPk(roomId, { raw: true });
+          if (room) {
+            reportedUserId = Number(room.senderId) === Number(reporterId) ? room.receiverId : room.senderId;
+          }
+        }
+
+        if (!reportedUserId && !propertyId && !roomId && !messageId) {
+          return socket.emit(eventName, {
+            code: 400,
+            message: 'At least one target (roomId, messageId, reportedUserId, or propertyId) is required',
+            body: {},
+          });
+        }
+
+        const report = await reportUser.create({
+          reporterId,
+          reportedUserId,
+          propertyId,
+          roomId,
+          messageId,
+          reason,
+          description,
+        });
+
+        socket.emit(eventName, {
+          code: 200,
+          message: 'Report submitted successfully',
+          body: report,
+        });
+      } catch (error) {
+        console.error(`[Socket] ${eventName} error:`, error);
+        socket.emit(eventName, { code: 500, message: 'Failed to submit report', body: {} });
+      }
+    };
+
+    socket.on('reportChat', (data) => handleReportChat('reportChat', data));
+    socket.on('reportUser', (data) => handleReportChat('reportUser', data));
 
     /**
      * 12. Support Chat (Guest/Host <-> Break Support Agent)

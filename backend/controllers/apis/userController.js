@@ -636,7 +636,9 @@ module.exports = {
   toggleBlockUser: async (req, res) => {
     try {
       const blockerId = req.auth.id;
-      const blockedUserId = Number(req.body.blockedUserId || req.body.userId || req.body.blockTo);
+      const blockedUserId = Number(
+        req.params.blockedUserId || req.body.blockedUserId || req.body.userId || req.body.blockTo
+      );
       if (!blockedUserId) return helper.failed(res, 'blockedUserId is required');
       if (blockedUserId === blockerId) return helper.failed(res, 'Cannot block yourself');
 
@@ -670,6 +672,11 @@ module.exports = {
       console.log('toggleBlockUser error:', error);
       return helper.error(res, 'Something went wrong');
     }
+  },
+
+  unblockUser: async (req, res) => {
+    req.body = { ...(req.body || {}), action: 'unblock' };
+    return module.exports.toggleBlockUser(req, res);
   },
 
   getBlockedUsers: async (req, res) => {
