@@ -111,19 +111,19 @@
           "emitEvent": "initChat",
           "aliasEmitEvent": "joinRoom",
           "listenEvents": ["initChat", "joinRoom"],
-          "notes": "Emitting either 'initChat' or 'joinRoom' replies on 'initChat' (and also 'joinRoom' when 'joinRoom' was emitted).",
+          "notes": "Resolves room scoped by bookingId when provided, or property-specific pre-booking room (bookingId: null) when bookingId is null. Emitting either 'initChat' or 'joinRoom' replies on 'initChat' (and also 'joinRoom' when 'joinRoom' was emitted).",
           "emitPayload": {
             "token": "{{token}}",
             "receiverId": 2,
-            "propertyId": 1,
+            "propertyId": 61,
             "bookingId": null
           },
           "responseExample": {
             "code": 200,
             "message": "Chat room ready",
             "body": {
-              "roomId": 1,
-              "propertyId": 1,
+              "roomId": 8,
+              "propertyId": 61,
               "bookingId": null,
               "roomType": "direct",
               "otherUser": {
@@ -194,20 +194,50 @@
           "direction": "bidirectional",
           "emitEvent": "sendMessage",
           "listenEvents": ["sendMessage", "newMessage", "message_alert"],
+          "notes": "Delivers newMessage to the guest with bookingId, messageType='checkin_guide', and metadata. If metadata is omitted, server auto-hydrates property checkInInstructions for that bookingId.",
           "emitPayload": {
             "token": "{{token}}",
             "receiverId": 5,
-            "bookingId": 1,
+            "bookingId": 45,
             "message": "Shared check-in instructions",
             "messageType": "checkin_guide",
             "metadata": {
-              "bookingId": 1,
+              "bookingId": 45,
               "checkInTime": "15:00",
               "checkOutTime": "11:00",
               "doorCode": "4829#",
               "wifiName": "BreakFarm_5G",
               "wifiPassword": "desert2026",
               "parkingInfo": "Shaded carport on left"
+            }
+          },
+          "responseExample": {
+            "code": 200,
+            "message": "Message sent successfully",
+            "body": {
+              "id": 102,
+              "messageId": 102,
+              "roomId": 6,
+              "bookingId": 45,
+              "propertyId": 61,
+              "senderId": 2,
+              "receiverId": 5,
+              "message": "Shared check-in instructions",
+              "messageType": "checkin_guide",
+              "mediaUrl": null,
+              "metadata": {
+                "bookingId": 45,
+                "checkInTime": "15:00",
+                "checkOutTime": "11:00",
+                "doorCode": "4829#",
+                "wifiName": "BreakFarm_5G",
+                "wifiPassword": "desert2026",
+                "parkingInfo": "Shaded carport on left"
+              },
+              "isRead": false,
+              "unreadCount": 1,
+              "totalUnreadCount": 1,
+              "isMine": true
             }
           }
         }

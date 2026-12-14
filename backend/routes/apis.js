@@ -133,7 +133,9 @@ module.exports = (io) => {
   router.post('/acceptRejectRequest', bookingController.acceptRejectRequest);
   router.post('/requestBookingChange', bookingController.requestBookingChange);
   router.post('/respondBookingChange', bookingController.respondBookingChange);
+  router.post('/cancelBookingChange', bookingController.cancelBookingChange);
   router.get('/bookingChanges/:bookingId', bookingController.getBookingChanges);
+  router.get('/bookingChanges', bookingController.getBookingChanges);
 
   // Reviews (Guest Ratings + Photos, Host Replies, Host-to-Guest Reviews)
   router.post('/giveRating', bookingController.giveRating);

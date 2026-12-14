@@ -1161,25 +1161,35 @@ module.exports = {
         return helper.failed(res, `Cannot modify a ${booking.status} booking`);
       }
 
-      const datesList = (booking.bookingDates || []).map((d) => d.date).sort();
-      const currentCheckIn = datesList[0] || new Date(booking.createdAt).toISOString().slice(0, 10);
-      let currentCheckOut = datesList[datesList.length - 1] || currentCheckIn;
-      if (datesList.length > 0) {
-        const last = booking.bookingDates[booking.bookingDates.length - 1];
-        if (last?.checkOut) {
-          currentCheckOut = new Date(last.checkOut).toISOString().slice(0, 10);
-        } else {
-          const [y, m, d] = currentCheckOut.split('-').map(Number);
-          currentCheckOut = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
-        }
-      }
+      const resolvedCurrent = resolveBookingDates(booking);
+      const currentCheckIn = String(
+        resolvedCurrent.checkIn || booking.checkInDate || new Date(booking.createdAt).toISOString().slice(0, 10)
+      ).slice(0, 10);
+      const currentCheckOut = String(
+        resolvedCurrent.checkOut || booking.checkOutDate || currentCheckIn
+      ).slice(0, 10);
 
-      const newCheckIn = req.body.checkIn || req.body.newCheckIn || currentCheckIn;
-      const newCheckOut = req.body.checkOut || req.body.newCheckOut || currentCheckOut;
-      const newAdults = Math.max(1, Number(req.body.adults ?? booking.adults));
-      const newChildren = Math.max(0, Number(req.body.children ?? booking.children));
-      const newGuestCount = newAdults + newChildren;
-      const newBringPet = req.body.bringPet || booking.bringPet;
+      const newCheckIn = String(
+        req.body.checkIn || req.body.newCheckIn || req.body.checkInDate || currentCheckIn
+      ).slice(0, 10);
+      const newCheckOut = String(
+        req.body.checkOut || req.body.newCheckOut || req.body.checkOutDate || currentCheckOut
+      ).slice(0, 10);
+
+      const newChildren = Math.max(0, Number(req.body.children ?? booking.children ?? 0));
+      let newAdults;
+      if (req.body.adults !== undefined) {
+        newAdults = Math.max(1, Number(req.body.adults));
+      } else if (req.body.guestCount !== undefined) {
+        newAdults = Math.max(1, Number(req.body.guestCount) - newChildren);
+      } else {
+        newAdults = Math.max(1, Number(booking.adults ?? 1));
+      }
+      const newGuestCount =
+        req.body.guestCount !== undefined && req.body.adults === undefined && req.body.children === undefined
+          ? Math.max(1, Number(req.body.guestCount))
+          : newAdults + newChildren;
+      const newBringPet = req.body.bringPet || req.body.newBringPet || booking.bringPet;
 
       const dateCalc = computeStayDates(newCheckIn, newCheckOut);
       if (!dateCalc.valid) {
@@ -1229,7 +1239,23 @@ module.exports = {
         );
       }
 
-      return helper.success(res, 'Booking change request submitted', changeReq);
+      return helper.success(res, 'Booking change request submitted', {
+        ...changeReq.toJSON(),
+        bookingNumber: formatBookingNumber(booking),
+        booking: {
+          id: booking.id,
+          bookingNumber: formatBookingNumber(booking),
+          status: booking.status,
+          checkIn: currentCheckIn,
+          checkOut: currentCheckOut,
+          nights: booking.noOfDays,
+          adults: booking.adults,
+          children: booking.children,
+          guestCount: booking.guestCount,
+          bringPet: booking.bringPet,
+          totalAmount: booking.amount,
+        },
+      });
     } catch (error) {
       console.log('requestBookingChange error:', error);
       return helper.error(res, 'Something went wrong');
@@ -1242,16 +1268,34 @@ module.exports = {
   respondBookingChange: async (req, res) => {
     try {
       const v = new Validator(req.body, {
-        changeRequestId: 'required|integer',
-        status: 'required|in:Approved,Rejected,approve,reject',
+        status: 'required|string',
       });
       const errors = await helper.checkValidation(v);
       if (errors) return helper.failed(res, errors);
 
+      const rawStatus = String(req.body.status || '').trim().toLowerCase();
+      const isApprove = ['approved', 'approve', 'accepted', 'accept'].includes(rawStatus);
+      const isReject = ['rejected', 'reject', 'declined', 'decline'].includes(rawStatus);
+      if (!isApprove && !isReject) {
+        return helper.failed(res, 'status must be Approved or Rejected');
+      }
+      const decision = isApprove ? 'Approved' : 'Rejected';
+
       const hostId = req.auth.id;
-      const changeReq = await bookingChangeRequests.findOne({
-        where: { id: req.body.changeRequestId },
-      });
+      let changeReq = null;
+      if (req.body.changeRequestId) {
+        changeReq = await bookingChangeRequests.findOne({
+          where: { id: Number(req.body.changeRequestId) },
+        });
+      } else if (req.body.bookingId) {
+        changeReq = await bookingChangeRequests.findOne({
+          where: { bookingId: Number(req.body.bookingId), status: 'Pending' },
+          order: [['id', 'DESC']],
+        });
+      } else {
+        return helper.failed(res, 'changeRequestId or bookingId is required');
+      }
+
       if (!changeReq) return helper.failed(res, 'Booking change request not found');
       if (changeReq.status !== 'Pending') {
         return helper.failed(res, `Change request is already ${changeReq.status}`);
@@ -1259,9 +1303,6 @@ module.exports = {
       if (req.auth.role !== 'Admin' && Number(changeReq.hostId) !== Number(hostId)) {
         return helper.forbidden(res, 'Only the host can respond to this change request');
       }
-
-      const rawStatus = String(req.body.status).toLowerCase();
-      const decision = rawStatus === 'approved' || rawStatus === 'approve' ? 'Approved' : 'Rejected';
 
       const booking = await bookings.findOne({
         where: { id: changeReq.bookingId },
@@ -1349,13 +1390,47 @@ module.exports = {
         where: { id: booking.id },
         include: [{ model: bookingDates, as: 'bookingDates' }],
       });
+      const updatedJson = updatedBooking ? updatedBooking.toJSON() : {};
+      const resolvedUpdated = resolveBookingDates(updatedJson);
 
       return helper.success(res, `Booking change ${decision.toLowerCase()}`, {
         changeRequest: changeReq,
-        booking: updatedBooking,
+        booking: {
+          ...updatedJson,
+          bookingNumber: formatBookingNumber(updatedJson),
+          checkIn: String(resolvedUpdated.checkIn || updatedJson.checkInDate || '').slice(0, 10) || null,
+          checkOut: String(resolvedUpdated.checkOut || updatedJson.checkOutDate || '').slice(0, 10) || null,
+          nights: updatedJson.noOfDays,
+          totalAmount: updatedJson.amount,
+        },
       });
     } catch (error) {
       console.log('respondBookingChange error:', error);
+      return helper.error(res, 'Something went wrong');
+    }
+  },
+
+  /**
+   * Cancel Pending Booking Change Request (Guest Action)
+   */
+  cancelBookingChange: async (req, res) => {
+    try {
+      const changeRequestId = Number(req.body.changeRequestId || req.params.changeRequestId);
+      if (!changeRequestId) return helper.failed(res, 'changeRequestId is required');
+
+      const changeReq = await bookingChangeRequests.findOne({ where: { id: changeRequestId } });
+      if (!changeReq) return helper.failed(res, 'Booking change request not found');
+      if (Number(changeReq.requestedBy) !== Number(req.auth.id) && req.auth.role !== 'Admin') {
+        return helper.forbidden(res, 'Only the requester can cancel this change request');
+      }
+      if (changeReq.status !== 'Pending') {
+        return helper.failed(res, `Change request is already ${changeReq.status}`);
+      }
+
+      await changeReq.update({ status: 'Cancelled', respondedAt: new Date() });
+      return helper.success(res, 'Booking change request cancelled', changeReq);
+    } catch (error) {
+      console.log('cancelBookingChange error:', error);
       return helper.error(res, 'Something went wrong');
     }
   },
@@ -1367,6 +1442,19 @@ module.exports = {
     try {
       const bookingId = Number(req.params.bookingId || req.query.bookingId);
       if (!bookingId) return helper.failed(res, 'bookingId is required');
+
+      const booking = await bookings.findOne({
+        where: { id: bookingId },
+        include: [{ model: properties, as: 'property', paranoid: false, attributes: ['id', 'hostId'] }],
+      });
+      if (!booking) return helper.failed(res, 'Booking not found');
+      const isParticipant =
+        Number(booking.userId) === Number(req.auth.id) ||
+        Number(booking.property?.hostId) === Number(req.auth.id) ||
+        req.auth.role === 'Admin';
+      if (!isParticipant) {
+        return helper.forbidden(res, 'You do not have access to this booking');
+      }
 
       const list = await bookingChangeRequests.findAll({
         where: { bookingId },

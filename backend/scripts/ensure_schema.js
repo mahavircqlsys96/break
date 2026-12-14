@@ -92,12 +92,30 @@ async function ensureSchema(db) {
       ['roomType', { type: DataTypes.ENUM('direct', 'support'), allowNull: false, defaultValue: 'direct' }],
     ]);
 
-    await ensureColumns(qi, db.messages.getTableName(), [
+    const messagesTable = db.messages.getTableName();
+    await ensureColumns(qi, messagesTable, [
       ['mediaUrl', { type: DataTypes.STRING(500), allowNull: true }],
       ['metadata', { type: DataTypes.TEXT, allowNull: true }],
       ['isRead', { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false }],
       ['readAt', { type: DataTypes.DATE, allowNull: true }],
     ]);
+
+    // Ensure messages.messageType accepts strings like 'checkin_guide' (upgrade legacy ENUM/BLOB/short VARCHAR)
+    try {
+      const msgCols = await qi.describeTable(messagesTable);
+      const msgTypeCol = String(msgCols.messageType?.type || '').toUpperCase();
+      const varcharMatch = msgTypeCol.match(/^VARCHAR\((\d+)\)$/);
+      if (!varcharMatch || Number(varcharMatch[1]) < 30) {
+        await qi.changeColumn(messagesTable, 'messageType', {
+          type: DataTypes.STRING(50),
+          allowNull: false,
+          defaultValue: 'text',
+        });
+        console.log(`[ensureSchema] Migrated ${messagesTable}.messageType from ${msgTypeCol} to VARCHAR(50)`);
+      }
+    } catch (msgColErr) {
+      console.error('[ensureSchema] messageType column check error:', msgColErr.message);
+    }
 
     // 3. Ensure default promo BREAK2026 & backfill missing booking dates/references
     if (db.bookings && db.bookingDates) {

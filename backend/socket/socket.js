@@ -88,34 +88,111 @@ async function authenticateSocket(socket, eventName, data) {
     return null;
   }
   socket.authToken = token;
+  socket.userId = check.user.id;
+  if (typeof socket.join === 'function') {
+    socket.join(`user_${check.user.id}`);
+  }
   return check.user;
 }
 
-async function findOrCreateDirectRoom({ senderId, receiverId, propertyId = null, bookingId = null }) {
-  let room = await chatRoom.findOne({
-    where: {
-      roomType: 'direct',
-      [Op.or]: [
-        { senderId, receiverId },
-        { senderId: receiverId, receiverId: senderId },
+async function resolveBookingContext(bookingId) {
+  if (!bookingId) return null;
+  try {
+    return await bookings.findByPk(Number(bookingId), {
+      attributes: ['id', 'userId', 'propertyId', 'bookingNumber', 'status', 'checkInDate', 'checkOutDate'],
+      include: [
+        {
+          model: properties,
+          as: 'property',
+          paranoid: false,
+          attributes: ['id', 'hostId', 'basicInfo', 'location', 'checkInInstructions', 'houseRules'],
+          required: false,
+        },
       ],
-    },
-  });
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function findOrCreateDirectRoom({ senderId, receiverId, propertyId = null, bookingId = null, roomId = null }) {
+  const reqBookingId = bookingId ? Number(bookingId) : null;
+  let reqPropertyId = propertyId ? Number(propertyId) : null;
+
+  if (reqBookingId && !reqPropertyId) {
+    const linkedBooking = await resolveBookingContext(reqBookingId);
+    if (linkedBooking?.propertyId) {
+      reqPropertyId = Number(linkedBooking.propertyId);
+    }
+  }
+
+  const participantWhere = {
+    roomType: 'direct',
+    [Op.or]: [
+      { senderId, receiverId },
+      { senderId: receiverId, receiverId: senderId },
+    ],
+  };
+
+  let room = null;
+
+  if (roomId) {
+    const candidate = await chatRoom.findOne({ where: { id: Number(roomId), ...participantWhere } });
+    if (candidate) {
+      const bookingConflict =
+        reqBookingId && candidate.bookingId && Number(candidate.bookingId) !== reqBookingId;
+      const preBookingConflict =
+        !reqBookingId &&
+        reqPropertyId &&
+        (candidate.bookingId || (candidate.propertyId && Number(candidate.propertyId) !== reqPropertyId));
+      if (!bookingConflict && !preBookingConflict) {
+        room = candidate;
+      }
+    }
+  }
+
+  if (!room) {
+    if (reqBookingId) {
+      room = await chatRoom.findOne({
+        where: { ...participantWhere, bookingId: reqBookingId },
+        order: [['id', 'DESC']],
+      });
+    } else if (reqPropertyId) {
+      room = await chatRoom.findOne({
+        where: { ...participantWhere, propertyId: reqPropertyId, bookingId: null },
+        order: [['id', 'DESC']],
+      });
+    } else {
+      room = await chatRoom.findOne({
+        where: { ...participantWhere, propertyId: null, bookingId: null },
+        order: [['id', 'DESC']],
+      });
+      if (!room) {
+        room = await chatRoom.findOne({
+          where: participantWhere,
+          order: [['updatedAt', 'DESC'], ['id', 'DESC']],
+        });
+      }
+    }
+  }
 
   if (!room) {
     room = await chatRoom.create({
       senderId,
       receiverId,
-      propertyId: propertyId || null,
-      bookingId: bookingId || null,
+      propertyId: reqPropertyId || null,
+      bookingId: reqBookingId || null,
       roomType: 'direct',
     });
-  } else if ((bookingId && !room.bookingId) || (propertyId && !room.propertyId)) {
-    await room.update({
-      ...(bookingId && !room.bookingId ? { bookingId } : {}),
-      ...(propertyId && !room.propertyId ? { propertyId } : {}),
-    });
+  } else if (typeof room.update === 'function') {
+    const updates = {};
+    if (reqBookingId && !room.bookingId) updates.bookingId = reqBookingId;
+    if (reqPropertyId && !room.propertyId) updates.propertyId = reqPropertyId;
+    if (Object.keys(updates).length > 0) {
+      await room.update(updates);
+    }
   }
+
   return room;
 }
 
@@ -248,9 +325,9 @@ module.exports = function (io) {
           message: 'Chat room ready',
           body: {
             roomId: room.id,
-            propertyId: room.propertyId,
-            bookingId: room.bookingId,
-            roomType: room.roomType,
+            propertyId: room.propertyId ?? propertyId ?? null,
+            bookingId: bookingId ? (room.bookingId ?? bookingId) : null,
+            roomType: room.roomType || 'direct',
             otherUser: otherUser
               ? {
                   id: otherUser.id,
@@ -289,21 +366,80 @@ module.exports = function (io) {
         if (!senderAuth) return;
 
         const senderId = senderAuth.id;
-        const receiverId = Number(getData.receiverId);
+        const requestedRoomId = getData.roomId ? Number(getData.roomId) : null;
         const bookingId = getData.bookingId ? Number(getData.bookingId) : null;
-        const propertyId = getData.propertyId ? Number(getData.propertyId) : null;
-        const messageType = getData.messageType || 'text';
+        let receiverId = getData.receiverId ? Number(getData.receiverId) : null;
+        let propertyId = getData.propertyId ? Number(getData.propertyId) : null;
+        const messageType = String(getData.messageType || 'text').trim() || 'text';
         const mediaUrl = getData.mediaUrl || null;
-        const metadata = getData.metadata
-          ? typeof getData.metadata === 'string'
-            ? getData.metadata
-            : JSON.stringify(getData.metadata)
-          : null;
         const textMessage = getData.message ? String(getData.message).trim() : '';
+
+        let bookingCtx = null;
+        if (bookingId) {
+          bookingCtx = await resolveBookingContext(bookingId);
+          if (bookingCtx) {
+            if (!propertyId && bookingCtx.propertyId) {
+              propertyId = Number(bookingCtx.propertyId);
+            }
+            if (!receiverId) {
+              receiverId =
+                Number(bookingCtx.userId) === Number(senderId)
+                  ? Number(bookingCtx.property?.hostId || 0) || null
+                  : Number(bookingCtx.userId);
+            }
+          }
+        }
 
         if (!receiverId) {
           return socket.emit('sendMessage', { code: 400, message: 'receiverId is required', body: {} });
         }
+
+        let rawMetadata = getData.metadata ?? getData.guide ?? getData.checkInGuide ?? getData.checkInDetails ?? null;
+        let parsedMetadata = rawMetadata ? parseJsonSafe(rawMetadata, typeof rawMetadata === 'object' ? rawMetadata : null) : null;
+
+        // Also accept flat guide attributes on payload when sending checkin_guide
+        const flatGuideFields = {};
+        for (const key of [
+          'checkInTime',
+          'checkOutTime',
+          'doorCode',
+          'wifiName',
+          'wifiPassword',
+          'parkingInfo',
+          'arrivalInstructions',
+          'houseManual',
+        ]) {
+          if (getData[key] !== undefined && getData[key] !== null) {
+            flatGuideFields[key] = getData[key];
+          }
+        }
+
+        if (messageType === 'checkin_guide') {
+          const propInstructions = parseJsonSafe(bookingCtx?.property?.checkInInstructions, {});
+          const propRules = parseJsonSafe(bookingCtx?.property?.houseRules, {});
+          const hydratedGuide = {
+            ...(bookingId ? { bookingId } : {}),
+            ...(bookingCtx?.bookingNumber ? { bookingNumber: bookingCtx.bookingNumber } : {}),
+            ...(propertyId ? { propertyId } : {}),
+            ...(propInstructions && typeof propInstructions === 'object' ? propInstructions : {}),
+            ...(propRules?.checkInTime ? { checkInTime: propRules.checkInTime } : {}),
+            ...(propRules?.checkOutTime ? { checkOutTime: propRules.checkOutTime } : {}),
+            ...flatGuideFields,
+            ...(parsedMetadata && typeof parsedMetadata === 'object' ? parsedMetadata : {}),
+          };
+          if (Object.keys(hydratedGuide).length > 0) {
+            parsedMetadata = hydratedGuide;
+          }
+        } else if (!parsedMetadata && Object.keys(flatGuideFields).length > 0) {
+          parsedMetadata = flatGuideFields;
+        }
+
+        const metadata = parsedMetadata
+          ? JSON.stringify(parsedMetadata)
+          : typeof rawMetadata === 'string' && rawMetadata.trim()
+          ? rawMetadata.trim()
+          : null;
+
         if (!textMessage && !mediaUrl && !metadata) {
           return socket.emit('sendMessage', { code: 400, message: 'Message content cannot be empty', body: {} });
         }
@@ -321,15 +457,30 @@ module.exports = function (io) {
           });
         }
 
-        const room = await findOrCreateDirectRoom({ senderId, receiverId, propertyId, bookingId });
+        const room = await findOrCreateDirectRoom({
+          senderId,
+          receiverId,
+          propertyId,
+          bookingId,
+          roomId: requestedRoomId,
+        });
         socket.join(`room_${room.id}`);
+
+        const resolvedBookingId = bookingId || room.bookingId || null;
+        const resolvedPropertyId = propertyId || room.propertyId || null;
 
         const createdMsg = await messages.create({
           senderId,
           receiverId,
           roomId: room.id,
-          bookingId: room.bookingId || bookingId,
-          message: textMessage || (messageType === 'image' ? 'Sent a photo' : 'Shared check-in guide'),
+          bookingId: resolvedBookingId,
+          message:
+            textMessage ||
+            (messageType === 'image'
+              ? 'Sent a photo'
+              : messageType === 'checkin_guide'
+              ? 'Shared check-in guide'
+              : 'Sent a message'),
           messageType,
           mediaUrl,
           metadata,
@@ -359,7 +510,8 @@ module.exports = function (io) {
 
         const payloadBody = {
           ...formatMessage(createdMsg, senderId),
-          propertyId: room.propertyId || propertyId || null,
+          bookingId: resolvedBookingId,
+          propertyId: resolvedPropertyId,
           unreadCount: roomUnreadForReceiver,
           totalUnreadCount: totalUnreadForReceiver,
           sender: {
@@ -390,14 +542,17 @@ module.exports = function (io) {
           body: { ...payloadBody, isMine: false },
         };
 
-        if (receiver && receiver.socketId) {
+        const userRoom = `user_${receiverId}`;
+        const userRoomSockets = io.sockets?.adapter?.rooms?.get?.(userRoom);
+        io.to(userRoom).emit('sendMessage', receiverPayload);
+        io.to(userRoom).emit('newMessage', receiverPayload);
+        io.to(userRoom).emit('message_alert', receiverPayload);
+
+        // Also deliver to receiver.socketId if live and not in user_<id>, or if adapter room wasn't tracked
+        if (receiver?.socketId && (!userRoomSockets || !userRoomSockets.has(receiver.socketId))) {
           io.to(receiver.socketId).emit('sendMessage', receiverPayload);
           io.to(receiver.socketId).emit('newMessage', receiverPayload);
           io.to(receiver.socketId).emit('message_alert', receiverPayload);
-        } else {
-          io.to(`user_${receiverId}`).emit('sendMessage', receiverPayload);
-          io.to(`user_${receiverId}`).emit('newMessage', receiverPayload);
-          io.to(`user_${receiverId}`).emit('message_alert', receiverPayload);
         }
 
         if (receiver && receiver.deviceToken && receiver.isNotification !== 'Off') {
@@ -405,12 +560,12 @@ module.exports = function (io) {
             helper.sendPushNotification({
               token: receiver.deviceToken,
               title: `New message from ${sender?.name || 'Break User'}`,
-              body: textMessage || 'Sent an attachment',
+              body: textMessage || (messageType === 'checkin_guide' ? 'Shared check-in guide' : 'Sent an attachment'),
               type: 'chat_message',
               sender_id: senderId,
               sender_name: sender?.name || '',
               sender_image: sender?.image || '',
-              request_id: room.bookingId || bookingId || null,
+              request_id: resolvedBookingId,
             });
           } catch (notifErr) {
             console.error('[Socket] Push error:', notifErr.message);
@@ -550,20 +705,29 @@ module.exports = function (io) {
 
         const senderId = user.id;
         const receiverId = getData.receiverId ? Number(getData.receiverId) : null;
+        const filterPropertyId = getData.propertyId ? Number(getData.propertyId) : null;
+        const filterBookingId = getData.bookingId ? Number(getData.bookingId) : null;
         let roomId = getData.roomId ? Number(getData.roomId) : null;
         const page = parseInt(getData.page) || 1;
         const limit = parseInt(getData.limit) || 30;
         const offset = (page - 1) * limit;
 
         if (!roomId && receiverId) {
+          const roomWhere = {
+            roomType: 'direct',
+            [Op.or]: [
+              { senderId, receiverId },
+              { senderId: receiverId, receiverId: senderId },
+            ],
+            ...(filterBookingId
+              ? { bookingId: filterBookingId }
+              : filterPropertyId
+              ? { propertyId: filterPropertyId, bookingId: null }
+              : {}),
+          };
           const room = await chatRoom.findOne({
-            where: {
-              roomType: 'direct',
-              [Op.or]: [
-                { senderId, receiverId },
-                { senderId: receiverId, receiverId: senderId },
-              ],
-            },
+            where: roomWhere,
+            order: [['updatedAt', 'DESC'], ['id', 'DESC']],
           });
           if (room) roomId = room.id;
         }

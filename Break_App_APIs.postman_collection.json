@@ -1604,6 +1604,47 @@
               ]
             }
           }
+        },
+        {
+          "name": "Cancel Pending Booking Change",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "secret_key",
+                "value": "{{secret_key}}",
+                "type": "text"
+              },
+              {
+                "key": "publish_key",
+                "value": "{{publish_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"changeRequestId\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{BaseUrl}}/cancelBookingChange",
+              "host": [
+                "{{BaseUrl}}"
+              ],
+              "path": [
+                "cancelBookingChange"
+              ]
+            }
+          }
         }
       ]
     },
