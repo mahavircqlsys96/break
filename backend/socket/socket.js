@@ -115,6 +115,16 @@ async function resolveBookingContext(bookingId) {
   }
 }
 
+const inFlightDirectRoomOps = new Map();
+
+function buildDirectRoomKey({ senderId, receiverId, propertyId = null, bookingId = null }) {
+  if (bookingId) return `booking:${Number(bookingId)}`;
+  const u1 = Math.min(Number(senderId), Number(receiverId));
+  const u2 = Math.max(Number(senderId), Number(receiverId));
+  if (propertyId) return `pre:${u1}:${u2}:prop:${Number(propertyId)}`;
+  return `direct:${u1}:${u2}`;
+}
+
 async function findOrCreateDirectRoom({ senderId, receiverId, propertyId = null, bookingId = null, roomId = null }) {
   const reqBookingId = bookingId ? Number(bookingId) : null;
   let reqPropertyId = propertyId ? Number(propertyId) : null;
@@ -134,8 +144,6 @@ async function findOrCreateDirectRoom({ senderId, receiverId, propertyId = null,
     ],
   };
 
-  let room = null;
-
   if (roomId) {
     const candidate = await chatRoom.findOne({ where: { id: Number(roomId), ...participantWhere } });
     if (candidate) {
@@ -146,54 +154,98 @@ async function findOrCreateDirectRoom({ senderId, receiverId, propertyId = null,
         reqPropertyId &&
         (candidate.bookingId || (candidate.propertyId && Number(candidate.propertyId) !== reqPropertyId));
       if (!bookingConflict && !preBookingConflict) {
-        room = candidate;
+        return candidate;
       }
     }
   }
 
-  if (!room) {
+  const roomKey = buildDirectRoomKey({
+    senderId,
+    receiverId,
+    propertyId: reqPropertyId,
+    bookingId: reqBookingId,
+  });
+
+  if (inFlightDirectRoomOps.has(roomKey)) {
+    return inFlightDirectRoomOps.get(roomKey);
+  }
+
+  const roomPromise = (async () => {
+    let room = null;
+
     if (reqBookingId) {
+      // Enforce strictly one canonical direct room per booking
       room = await chatRoom.findOne({
-        where: { ...participantWhere, bookingId: reqBookingId },
-        order: [['id', 'DESC']],
+        where: { roomType: 'direct', bookingId: reqBookingId },
+        order: [['id', 'ASC']],
       });
     } else if (reqPropertyId) {
       room = await chatRoom.findOne({
         where: { ...participantWhere, propertyId: reqPropertyId, bookingId: null },
-        order: [['id', 'DESC']],
+        order: [['id', 'ASC']],
       });
     } else {
       room = await chatRoom.findOne({
         where: { ...participantWhere, propertyId: null, bookingId: null },
-        order: [['id', 'DESC']],
+        order: [['id', 'ASC']],
       });
       if (!room) {
         room = await chatRoom.findOne({
           where: participantWhere,
-          order: [['updatedAt', 'DESC'], ['id', 'DESC']],
+          order: [['updatedAt', 'DESC'], ['id', 'ASC']],
         });
       }
     }
-  }
 
-  if (!room) {
-    room = await chatRoom.create({
-      senderId,
-      receiverId,
-      propertyId: reqPropertyId || null,
-      bookingId: reqBookingId || null,
-      roomType: 'direct',
-    });
-  } else if (typeof room.update === 'function') {
-    const updates = {};
-    if (reqBookingId && !room.bookingId) updates.bookingId = reqBookingId;
-    if (reqPropertyId && !room.propertyId) updates.propertyId = reqPropertyId;
-    if (Object.keys(updates).length > 0) {
-      await room.update(updates);
+    if (!room) {
+      try {
+        room = await chatRoom.create({
+          senderId,
+          receiverId,
+          propertyId: reqPropertyId || null,
+          bookingId: reqBookingId || null,
+          roomType: 'direct',
+          roomKey,
+        });
+      } catch (err) {
+        const isDup =
+          err?.name === 'SequelizeUniqueConstraintError' ||
+          err?.parent?.code === 'ER_DUP_ENTRY' ||
+          err?.original?.code === 'ER_DUP_ENTRY';
+        if (!isDup) throw err;
+
+        room = await chatRoom.findOne({
+          where: reqBookingId
+            ? { roomType: 'direct', bookingId: reqBookingId }
+            : { [Op.or]: [{ roomKey }, ...(reqPropertyId ? [{ ...participantWhere, propertyId: reqPropertyId, bookingId: null }] : [participantWhere])] },
+          order: [['id', 'ASC']],
+        });
+      }
+    } else if (typeof room.update === 'function') {
+      const updates = {};
+      if (reqBookingId && !room.bookingId) updates.bookingId = reqBookingId;
+      if (reqPropertyId && !room.propertyId) updates.propertyId = reqPropertyId;
+      if (!room.roomKey) updates.roomKey = roomKey;
+      if (Object.keys(updates).length > 0) {
+        try {
+          await room.update(updates);
+        } catch {
+          // Ignore roomKey collision on legacy duplicate row; dedup handles cleanup
+        }
+      }
+    }
+
+    return room;
+  })();
+
+  inFlightDirectRoomOps.set(roomKey, roomPromise);
+  try {
+    return await roomPromise;
+  } finally {
+    if (inFlightDirectRoomOps.get(roomKey) === roomPromise) {
+      inFlightDirectRoomOps.delete(roomKey);
     }
   }
-
-  return room;
 }
 
 module.exports = function (io) {
@@ -299,9 +351,24 @@ module.exports = function (io) {
         if (!user) return;
 
         const senderId = user.id;
-        const receiverId = Number(data.receiverId);
-        const propertyId = data.propertyId ? Number(data.propertyId) : null;
+        let receiverId = data.receiverId ? Number(data.receiverId) : null;
+        let propertyId = data.propertyId ? Number(data.propertyId) : null;
         const bookingId = data.bookingId ? Number(data.bookingId) : null;
+
+        if (bookingId && (!receiverId || !propertyId)) {
+          const bookingCtx = await resolveBookingContext(bookingId);
+          if (bookingCtx) {
+            if (!propertyId && bookingCtx.propertyId) {
+              propertyId = Number(bookingCtx.propertyId);
+            }
+            if (!receiverId) {
+              receiverId =
+                Number(bookingCtx.userId) === Number(senderId)
+                  ? Number(bookingCtx.property?.hostId || 0) || null
+                  : Number(bookingCtx.userId);
+            }
+          }
+        }
 
         if (!receiverId) {
           return socket.emit(eventName, { code: 400, message: 'receiverId is required', body: {} });
@@ -683,11 +750,37 @@ module.exports = function (io) {
           };
         });
 
+        // Defensive dedup per bookingId in case legacy duplicate rooms exist prior to migration
+        const deduped = [];
+        const seenBookingIds = new Map();
+        for (const entry of formatted) {
+          if (!entry.bookingId) {
+            deduped.push(entry);
+            continue;
+          }
+          const bKey = Number(entry.bookingId);
+          if (!seenBookingIds.has(bKey)) {
+            seenBookingIds.set(bKey, deduped.length);
+            deduped.push(entry);
+          } else {
+            const existingIdx = seenBookingIds.get(bKey);
+            const existing = deduped[existingIdx];
+            if (!existing.lastMessageId && entry.lastMessageId) {
+              deduped[existingIdx] = entry;
+            }
+          }
+        }
+
         socket.emit('inbox', {
           code: 200,
           message: 'Inbox retrieved successfully',
-          pagination: { total: count, page, limit, totalPages: Math.ceil(count / limit) },
-          body: formatted,
+          pagination: {
+            total: Math.max(deduped.length, count - (formatted.length - deduped.length)),
+            page,
+            limit,
+            totalPages: Math.ceil(Math.max(deduped.length, count - (formatted.length - deduped.length)) / limit),
+          },
+          body: deduped,
         });
       } catch (error) {
         console.error('[Socket] inbox error:', error);

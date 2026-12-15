@@ -87,10 +87,108 @@ async function ensureSchema(db) {
       ['messageId', { type: DataTypes.BIGINT.UNSIGNED, allowNull: true }],
     ]);
 
-    await ensureColumns(qi, db.chatRoom.getTableName(), [
+    const chatRoomTable = db.chatRoom.getTableName();
+    await ensureColumns(qi, chatRoomTable, [
       ['propertyId', { type: DataTypes.BIGINT.UNSIGNED, allowNull: true }],
       ['roomType', { type: DataTypes.ENUM('direct', 'support'), allowNull: false, defaultValue: 'direct' }],
+      ['roomKey', { type: DataTypes.STRING(120), allowNull: true }],
     ]);
+
+    // Deduplicate any concurrent duplicate chatRoom rows (e.g. duplicate booking rooms) & enforce unique roomKey
+    if (typeof db.sequelize?.query === 'function') {
+      try {
+        const [rooms] = await db.sequelize.query(
+          `SELECT id, senderId, receiverId, propertyId, bookingId, roomType, lastMsgId, roomKey FROM \`${chatRoomTable}\` ORDER BY id ASC`
+        );
+        const groups = new Map();
+        for (const r of rooms) {
+          const u1 = Math.min(Number(r.senderId), Number(r.receiverId));
+          const u2 = Math.max(Number(r.senderId), Number(r.receiverId));
+          let key;
+          if (r.roomType === 'support') {
+            key = `support:${u1}:${u2}`;
+          } else if (r.bookingId) {
+            key = `booking:${Number(r.bookingId)}`;
+          } else if (r.propertyId) {
+            key = `pre:${u1}:${u2}:prop:${Number(r.propertyId)}`;
+          } else {
+            key = `direct:${u1}:${u2}`;
+          }
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(r);
+        }
+
+        const msgTable = db.messages.getTableName();
+        const clearedTable = db.clearedChats ? db.clearedChats.getTableName() : 'clearedChats';
+
+        for (const [key, list] of groups.entries()) {
+          // Prefer earliest room with activity, fallback to lowest id
+          list.sort((a, b) => {
+            const aHas = a.lastMsgId ? 1 : 0;
+            const bHas = b.lastMsgId ? 1 : 0;
+            if (aHas !== bHas) return bHas - aHas;
+            return Number(a.id) - Number(b.id);
+          });
+          const keep = list[0];
+          const dups = list.slice(1);
+
+          for (const dup of dups) {
+            await db.sequelize.query(
+              `UPDATE \`${msgTable}\` SET roomId = ? WHERE roomId = ?`,
+              { replacements: [keep.id, dup.id] }
+            );
+            try {
+              await db.sequelize.query(
+                `UPDATE IGNORE \`${clearedTable}\` SET roomId = ? WHERE roomId = ?`,
+                { replacements: [keep.id, dup.id] }
+              );
+              await db.sequelize.query(
+                `DELETE FROM \`${clearedTable}\` WHERE roomId = ?`,
+                { replacements: [dup.id] }
+              );
+            } catch {}
+            await db.sequelize.query(
+              `DELETE FROM \`${chatRoomTable}\` WHERE id = ?`,
+              { replacements: [dup.id] }
+            );
+            console.log(`[ensureSchema] Merged duplicate chatRoom #${dup.id} -> #${keep.id} (${key})`);
+          }
+
+          if (dups.length > 0) {
+            const [maxRows] = await db.sequelize.query(
+              `SELECT MAX(id) AS maxId FROM \`${msgTable}\` WHERE roomId = ?`,
+              { replacements: [keep.id] }
+            );
+            const maxMsgId = maxRows?.[0]?.maxId || keep.lastMsgId || null;
+            if (maxMsgId) {
+              await db.sequelize.query(
+                `UPDATE \`${chatRoomTable}\` SET lastMsgId = ? WHERE id = ?`,
+                { replacements: [maxMsgId, keep.id] }
+              );
+            }
+          }
+
+          if (keep.roomKey !== key) {
+            await db.sequelize.query(
+              `UPDATE \`${chatRoomTable}\` SET roomKey = ? WHERE id = ?`,
+              { replacements: [key, keep.id] }
+            );
+          }
+        }
+
+        const [idxRows] = await db.sequelize.query(
+          `SHOW INDEX FROM \`${chatRoomTable}\` WHERE Key_name = 'uniq_chatroom_roomKey'`
+        );
+        if (!idxRows || idxRows.length === 0) {
+          await db.sequelize.query(
+            `ALTER TABLE \`${chatRoomTable}\` ADD UNIQUE INDEX \`uniq_chatroom_roomKey\` (\`roomKey\`)`
+          );
+          console.log(`[ensureSchema] Added unique index uniq_chatroom_roomKey on ${chatRoomTable}`);
+        }
+      } catch (dedupErr) {
+        console.error('[ensureSchema] chatRoom dedup/index error:', dedupErr.message);
+      }
+    }
 
     const messagesTable = db.messages.getTableName();
     await ensureColumns(qi, messagesTable, [

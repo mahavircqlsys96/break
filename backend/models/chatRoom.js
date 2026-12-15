@@ -24,6 +24,10 @@ module.exports = function(sequelize, DataTypes) {
       allowNull: false,
       defaultValue: 'direct'
     },
+    roomKey: {
+      type: DataTypes.STRING(120),
+      allowNull: true
+    },
     senderId: {
       type: DataTypes.BIGINT.UNSIGNED,
       allowNull: false,
