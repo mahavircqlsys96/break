@@ -65,6 +65,9 @@ async function ensureSchema(db) {
       ['bookingNumber', { type: DataTypes.STRING(40), allowNull: true }],
       ['checkInDate', { type: DataTypes.DATEONLY, allowNull: true }],
       ['checkOutDate', { type: DataTypes.DATEONLY, allowNull: true }],
+      ['paymentMethod', { type: DataTypes.STRING(30), allowNull: false, defaultValue: 'card' }],
+      ['payoutStatus', { type: DataTypes.ENUM('scheduled', 'processing', 'paid', 'on_hold'), allowNull: false, defaultValue: 'scheduled' }],
+      ['payoutPaidAt', { type: DataTypes.DATE, allowNull: true }],
       ['cancellationReason', { type: DataTypes.TEXT, allowNull: true }],
       ['cancelledAt', { type: DataTypes.DATE, allowNull: true }],
     ]);

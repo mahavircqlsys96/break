@@ -16,6 +16,7 @@ const hostResourceController = require('../controllers/admin/hostResourceControl
 const faqController = require('../controllers/admin/faqController');
 const promoCodeController = require('../controllers/admin/promoCodeController');
 const settingsController = require('../controllers/admin/settingsController');
+const financeController = require('../controllers/admin/financeController');
 const propertiesController = require('../controllers/apis/propertiesController');
 // ─── Public Admin Routes ───
 router.post('/auth/login', authController.login);
@@ -122,6 +123,12 @@ router.put('/promoCodes/:id', promoCodeController.update);
 router.delete('/promoCodes/:id', promoCodeController.delete);
 router.put('/promoCodes/:id/toggle', promoCodeController.toggleStatus);
 router.post('/promoCodes/validate', promoCodeController.validatePromo);
+
+// Payments & Payouts
+router.get('/transactions', financeController.transactions);
+router.get('/payouts', financeController.payouts);
+router.patch('/payouts/:id', financeController.setPayoutStatus);
+router.put('/payouts/:id', financeController.setPayoutStatus);
 
 // Settings
 router.get('/settings', settingsController.getSettings);
