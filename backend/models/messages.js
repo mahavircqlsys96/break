@@ -56,6 +56,15 @@ module.exports = function(sequelize, DataTypes) {
       type: DataTypes.TEXT,
       allowNull: true
     },
+    isDelivered: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false
+    },
+    deliveredAt: {
+      type: DataTypes.DATE,
+      allowNull: true
+    },
     isRead: {
       type: DataTypes.BOOLEAN,
       allowNull: false,

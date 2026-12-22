@@ -31,6 +31,8 @@ const normalizeMessageType = (val) => {
 
 const formatMessage = (m, currentUserId) => {
   const item = typeof m.toJSON === 'function' ? m.toJSON() : { ...m };
+  const isRead = Boolean(item.isRead);
+  const isDelivered = Boolean(item.isDelivered || isRead);
   return {
     id: item.id,
     messageId: item.id,
@@ -42,7 +44,9 @@ const formatMessage = (m, currentUserId) => {
     messageType: normalizeMessageType(item.messageType),
     mediaUrl: item.mediaUrl || null,
     metadata: parseJsonSafe(item.metadata, null),
-    isRead: Boolean(item.isRead),
+    isDelivered,
+    deliveredAt: item.deliveredAt || item.readAt || null,
+    isRead,
     readAt: item.readAt || null,
     createdAt: item.createdAt,
     isMine: Number(item.senderId) === Number(currentUserId),
@@ -313,6 +317,55 @@ module.exports = function (io) {
             totalUnread,
           },
         });
+
+        // Replay undelivered messages upon recipient reconnect so client can render and emit deliveredMsg
+        try {
+          if (typeof messages.findAll === 'function') {
+            const undelivered = await messages.findAll({
+              where: { receiverId: userId, isDelivered: false },
+              order: [['id', 'ASC']],
+              limit: 100,
+            });
+            if (undelivered && undelivered.length > 0) {
+              const senderIds = [...new Set(undelivered.map((m) => Number(m.senderId)).filter(Boolean))];
+              const replayRoomIds = [...new Set(undelivered.map((m) => Number(m.roomId)).filter(Boolean))];
+              const [senderRows, roomRows] = await Promise.all([
+                senderIds.length && typeof users.findAll === 'function'
+                  ? users.findAll({ where: { id: senderIds }, attributes: ['id', 'name', 'image', 'role'], raw: true })
+                  : [],
+                replayRoomIds.length && typeof chatRoom.findAll === 'function'
+                  ? chatRoom.findAll({ where: { id: replayRoomIds }, attributes: ['id', 'propertyId'], raw: true })
+                  : [],
+              ]);
+              const senderMap = new Map((senderRows || []).map((s) => [Number(s.id), s]));
+              const propMap = new Map((roomRows || []).map((r) => [Number(r.id), r.propertyId || null]));
+              for (const msg of undelivered) {
+                const sInfo = senderMap.get(Number(msg.senderId));
+                socket.emit('newMessage', {
+                  code: 200,
+                  message: 'New message received',
+                  body: {
+                    ...formatMessage(msg, userId),
+                    propertyId: propMap.get(Number(msg.roomId)) || null,
+                    isMine: false,
+                    ...(sInfo
+                      ? {
+                          sender: {
+                            id: sInfo.id,
+                            name: sInfo.name || 'User',
+                            image: sInfo.image || null,
+                            role: sInfo.role || 'User',
+                          },
+                        }
+                      : {}),
+                  },
+                });
+              }
+            }
+          }
+        } catch (replayErr) {
+          console.error('[Socket] connectUser replay error:', replayErr.message);
+        }
       } catch (error) {
         console.error('[Socket] connectUser error:', error);
         socket.emit('connectUser', { code: 500, message: 'Internal Server Error', body: {} });
@@ -551,7 +604,10 @@ module.exports = function (io) {
           messageType,
           mediaUrl,
           metadata,
+          isDelivered: false,
+          deliveredAt: null,
           isRead: false,
+          readAt: null,
         });
 
         await chatRoom.update(
@@ -910,7 +966,8 @@ module.exports = function (io) {
     });
 
     /**
-     * 7. syncMessages: Catch-up after socket reconnect using afterMessageId or since timestamp.
+     * 7. syncMessages: Catch-up after socket reconnect using afterMessageId or since timestamp,
+     * plus undelivered replay & missed delivery/read receipts.
      */
     socket.on('syncMessages', async (getData) => {
       try {
@@ -918,21 +975,99 @@ module.exports = function (io) {
         if (!user) return;
 
         const userId = user.id;
-        const whereClause = {
-          [Op.or]: [{ senderId: userId }, { receiverId: userId }],
-        };
-        if (getData.roomId) whereClause.roomId = Number(getData.roomId);
-        if (getData.afterMessageId) {
-          whereClause.id = { [Op.gt]: Number(getData.afterMessageId) };
-        } else if (getData.since) {
-          whereClause.createdAt = { [Op.gt]: new Date(getData.since) };
+        const syncRoomId = getData.roomId ? Number(getData.roomId) : null;
+        const syncLimit = parseInt(getData.limit) || 100;
+        const receiptCutoffRaw = getData.receiptsSince || getData.since || null;
+        const receiptCutoff = receiptCutoffRaw ? new Date(receiptCutoffRaw) : null;
+
+        let whereClause;
+        if (getData.afterMessageId || getData.since) {
+          const baseCatchup = { [Op.or]: [{ senderId: userId }, { receiverId: userId }] };
+          if (getData.afterMessageId) {
+            baseCatchup.id = { [Op.gt]: Number(getData.afterMessageId) };
+          } else if (getData.since) {
+            baseCatchup.createdAt = { [Op.gt]: new Date(getData.since) };
+          }
+          whereClause = {
+            ...(syncRoomId ? { roomId: syncRoomId } : {}),
+            [Op.or]: [baseCatchup, { receiverId: userId, isDelivered: false }],
+          };
+        } else {
+          whereClause = {
+            [Op.or]: [{ senderId: userId }, { receiverId: userId }],
+            ...(syncRoomId ? { roomId: syncRoomId } : {}),
+          };
         }
 
         const missed = await messages.findAll({
           where: whereClause,
           order: [['id', 'ASC']],
-          limit: parseInt(getData.limit) || 100,
+          limit: syncLimit,
         });
+
+        // Build missed delivery & read receipts for messages sent by this user
+        const receiptWhere = {
+          senderId: userId,
+          ...(syncRoomId ? { roomId: syncRoomId } : {}),
+          ...(receiptCutoff && !isNaN(receiptCutoff.getTime())
+            ? {
+                [Op.or]: [
+                  { deliveredAt: { [Op.gt]: receiptCutoff } },
+                  { readAt: { [Op.gt]: receiptCutoff } },
+                ],
+              }
+            : {
+                [Op.or]: [{ isDelivered: true }, { isRead: true }],
+              }),
+        };
+
+        const sentWithStatus = await messages.findAll({
+          where: receiptWhere,
+          attributes: ['id', 'roomId', 'receiverId', 'isDelivered', 'deliveredAt', 'isRead', 'readAt'],
+          order: [['id', 'ASC']],
+          limit: syncLimit,
+          raw: true,
+        });
+
+        const toIso = (dt) => (dt ? new Date(dt).toISOString() : null);
+        const deliveredGroups = new Map();
+        const readGroups = new Map();
+
+        for (const m of sentWithStatus || []) {
+          const effDeliveredAt = toIso(m.deliveredAt || (m.isRead ? m.readAt : null));
+          if ((m.isDelivered || m.isRead) && effDeliveredAt) {
+            const dKey = `${m.roomId}:${m.receiverId}:${effDeliveredAt}`;
+            if (!deliveredGroups.has(dKey)) {
+              deliveredGroups.set(dKey, {
+                type: 'delivered',
+                roomId: m.roomId,
+                deliveredBy: m.receiverId,
+                messageIds: [],
+                deliveredAt: effDeliveredAt,
+              });
+            }
+            deliveredGroups.get(dKey).messageIds.push(m.id);
+          }
+          const effReadAt = toIso(m.readAt);
+          if (m.isRead && effReadAt) {
+            const rKey = `${m.roomId}:${m.receiverId}:${effReadAt}`;
+            if (!readGroups.has(rKey)) {
+              readGroups.set(rKey, {
+                type: 'read',
+                roomId: m.roomId,
+                readBy: m.receiverId,
+                messageIds: [],
+                lastReadMessageId: m.id,
+                readAt: effReadAt,
+              });
+            }
+            const rg = readGroups.get(rKey);
+            rg.messageIds.push(m.id);
+            rg.lastReadMessageId = Math.max(rg.lastReadMessageId, Number(m.id));
+          }
+        }
+
+        const receipts = [...deliveredGroups.values(), ...readGroups.values()];
 
         const totalUnread = await messages.count({
           where: { receiverId: userId, isRead: false },
@@ -942,16 +1077,126 @@ module.exports = function (io) {
           code: 200,
           message: 'Messages synced',
           totalUnread,
-          body: missed.map((m) => formatMessage(m, userId)),
+          body: (missed || []).map((m) => formatMessage(m, userId)),
+          receipts,
         });
       } catch (error) {
         console.error('[Socket] syncMessages error:', error);
-        socket.emit('syncMessages', { code: 500, message: 'Failed to sync messages', body: [] });
+        socket.emit('syncMessages', { code: 500, message: 'Failed to sync messages', body: [], receipts: [] });
       }
     });
 
     /**
-     * 8. readMsg: Persists isRead & readAt in DB and broadcasts 'messageRead' receipt to sender.
+     * 8a. deliveredMsg: Recipient confirms message delivery -> persists isDelivered & deliveredAt and emits 'messageDelivered' to sender.
+     * Payload: { token, roomId?, messageIds?, messageId? }
+     */
+    socket.on('deliveredMsg', async (getData) => {
+      try {
+        const user = await authenticateSocket(socket, 'deliveredMsg', getData);
+        if (!user) return;
+
+        const recipientId = user.id;
+        const roomId = getData.roomId ? Number(getData.roomId) : null;
+        let requestedIds = [];
+        if (Array.isArray(getData.messageIds)) {
+          requestedIds = getData.messageIds.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+        } else if (getData.messageId) {
+          const single = Number(getData.messageId);
+          if (Number.isInteger(single) && single > 0) requestedIds = [single];
+        }
+
+        if (!roomId && requestedIds.length === 0) {
+          return socket.emit('deliveredMsg', {
+            code: 400,
+            message: 'roomId or messageIds is required',
+            body: {},
+          });
+        }
+
+        const matched = await messages.findAll({
+          where: {
+            receiverId: recipientId,
+            ...(roomId ? { roomId } : {}),
+            ...(requestedIds.length > 0 ? { id: requestedIds } : { isDelivered: false }),
+          },
+          attributes: ['id', 'roomId', 'senderId', 'isDelivered', 'deliveredAt', 'isRead', 'readAt'],
+          order: [['id', 'ASC']],
+          raw: true,
+        });
+
+        const newlyDelivered = matched.filter((m) => !m.isDelivered && !m.isRead);
+        const now = new Date();
+        const nowIso = now.toISOString();
+
+        if (newlyDelivered.length > 0) {
+          await messages.update(
+            { isDelivered: true, deliveredAt: now },
+            {
+              where: {
+                id: newlyDelivered.map((m) => m.id),
+                receiverId: recipientId,
+                isDelivered: false,
+              },
+            }
+          );
+
+          // Group by roomId + senderId to emit clean messageDelivered receipt per sender
+          const notifyGroups = new Map();
+          for (const m of newlyDelivered) {
+            const gKey = `${m.roomId}:${m.senderId}`;
+            if (!notifyGroups.has(gKey)) {
+              notifyGroups.set(gKey, { roomId: m.roomId, senderId: m.senderId, messageIds: [] });
+            }
+            notifyGroups.get(gKey).messageIds.push(m.id);
+          }
+
+          for (const grp of notifyGroups.values()) {
+            const deliveredPayload = {
+              code: 200,
+              body: {
+                roomId: grp.roomId,
+                deliveredBy: recipientId,
+                messageIds: grp.messageIds,
+                deliveredAt: nowIso,
+              },
+            };
+            const senderRoom = `user_${grp.senderId}`;
+            const senderRoomSockets = io.sockets?.adapter?.rooms?.get?.(senderRoom);
+            io.to(senderRoom).emit('messageDelivered', deliveredPayload);
+
+            const senderUser = await users.findByPk(grp.senderId, { attributes: ['socketId'], raw: true });
+            if (senderUser?.socketId && (!senderRoomSockets || !senderRoomSockets.has(senderUser.socketId))) {
+              io.to(senderUser.socketId).emit('messageDelivered', deliveredPayload);
+            }
+          }
+        }
+
+        const firstExisting = matched.find((m) => m.deliveredAt || m.readAt);
+        const ackTimestamp =
+          newlyDelivered.length > 0
+            ? nowIso
+            : firstExisting
+            ? new Date(firstExisting.deliveredAt || firstExisting.readAt).toISOString()
+            : nowIso;
+
+        socket.emit('deliveredMsg', {
+          code: 200,
+          message: newlyDelivered.length > 0 ? 'Messages marked as delivered' : 'Delivery status already recorded',
+          body: {
+            roomId: roomId || matched[0]?.roomId || null,
+            deliveredBy: recipientId,
+            messageIds: matched.map((m) => m.id),
+            deliveredAt: ackTimestamp,
+          },
+        });
+      } catch (error) {
+        console.error('[Socket] deliveredMsg error:', error);
+        socket.emit('deliveredMsg', { code: 500, message: 'Failed to mark messages as delivered', body: {} });
+      }
+    });
+
+    /**
+     * 8b. readMsg: Persists isRead & readAt (and backfills isDelivered) in DB and broadcasts 'messageRead' receipt to sender.
      */
     socket.on('readMsg', async (getData) => {
       try {
@@ -999,6 +1244,10 @@ module.exports = function (io) {
         const readAt = new Date();
 
         if (messageIds.length > 0) {
+          await messages.update(
+            { isDelivered: true, deliveredAt: readAt },
+            { where: { id: messageIds, isDelivered: false } }
+          );
           await messages.update(
             { isRead: true, readAt },
             { where: { id: messageIds } }

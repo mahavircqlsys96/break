@@ -288,9 +288,45 @@
           "emitPayload": {
             "token": "{{token}}",
             "receiverId": 2,
-            "roomId": 1,
+            "roomId": 8,
             "page": 1,
             "limit": 30
+          },
+          "responseExample": {
+            "code": 200,
+            "message": "Messages retrieved successfully",
+            "roomId": 8,
+            "body": [
+              {
+                "id": 142,
+                "messageId": 142,
+                "roomId": 8,
+                "isDelivered": true,
+                "deliveredAt": "2026-12-18T12:30:00.000Z",
+                "isRead": true,
+                "readAt": "2026-12-18T12:31:00.000Z"
+              }
+            ]
+          }
+        },
+        {
+          "name": "deliveredMsg / messageDelivered (Delivery Receipt)",
+          "direction": "bidirectional",
+          "emitEvent": "deliveredMsg",
+          "listenEvents": ["deliveredMsg", "messageDelivered"],
+          "emitPayload": {
+            "token": "{{token}}",
+            "roomId": 8,
+            "messageIds": [142]
+          },
+          "responseExample": {
+            "code": 200,
+            "body": {
+              "roomId": 8,
+              "deliveredBy": 2,
+              "messageIds": [142],
+              "deliveredAt": "2026-12-18T12:30:00.000Z"
+            }
           }
         },
         {
@@ -300,28 +336,60 @@
           "listenEvents": ["readMsg", "messageRead"],
           "emitPayload": {
             "token": "{{token}}",
-            "roomId": 1,
+            "roomId": 8,
             "receiverId": 2
           },
           "responseExample": {
-            "roomId": 1,
+            "roomId": 8,
             "readBy": 2,
-            "messageIds": [100, 101],
-            "lastReadMessageId": 101,
-            "readAt": "2026-12-11T03:22:00.000Z",
+            "messageIds": [142],
+            "lastReadMessageId": 142,
+            "readAt": "2026-12-18T12:31:00.000Z",
             "unreadCount": 0
           }
         },
         {
-          "name": "syncMessages (Reconnect Catch-up)",
+          "name": "syncMessages (Reconnect Catch-up + Missed Receipts)",
           "direction": "client_to_server_and_ack",
           "emitEvent": "syncMessages",
           "listenEvent": "syncMessages",
           "emitPayload": {
             "token": "{{token}}",
             "afterMessageId": 95,
-            "roomId": 1,
+            "roomId": 8,
             "limit": 100
+          },
+          "responseExample": {
+            "code": 200,
+            "message": "Messages synced",
+            "totalUnread": 0,
+            "body": [
+              {
+                "id": 142,
+                "roomId": 8,
+                "isDelivered": true,
+                "deliveredAt": "2026-12-18T12:30:00.000Z",
+                "isRead": true,
+                "readAt": "2026-12-18T12:31:00.000Z"
+              }
+            ],
+            "receipts": [
+              {
+                "type": "delivered",
+                "roomId": 8,
+                "deliveredBy": 2,
+                "messageIds": [142],
+                "deliveredAt": "2026-12-18T12:30:00.000Z"
+              },
+              {
+                "type": "read",
+                "roomId": 8,
+                "readBy": 2,
+                "messageIds": [142],
+                "lastReadMessageId": 142,
+                "readAt": "2026-12-18T12:31:00.000Z"
+              }
+            ]
           }
         }
       ]

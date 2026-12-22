@@ -194,6 +194,8 @@ async function ensureSchema(db) {
     await ensureColumns(qi, messagesTable, [
       ['mediaUrl', { type: DataTypes.STRING(500), allowNull: true }],
       ['metadata', { type: DataTypes.TEXT, allowNull: true }],
+      ['isDelivered', { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false }],
+      ['deliveredAt', { type: DataTypes.DATE, allowNull: true }],
       ['isRead', { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false }],
       ['readAt', { type: DataTypes.DATE, allowNull: true }],
     ]);
